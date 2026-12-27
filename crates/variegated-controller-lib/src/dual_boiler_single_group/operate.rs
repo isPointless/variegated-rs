@@ -13,13 +13,12 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use variegated_controller_types::{
-    GroupBrewControlState, LearnedVolume, Operation, OperationStatus, OperatorRecord, OperatorSettings,
+    GroupBrewLimitMode, LearnedVolume, Operation, OperationStatus, OperatorRecord, OperatorSettings,
     PeripheralId, Procedure, Routine, ScaleStatus, SensorCapability,
     StartupQuestion, TeachResult, TeachTarget, MAX_HOT_WATER_SECONDS,
 };
 use crate::command::shot::RefusalReason;
-use crate::output_flow::{on_input_flow, uses_output_flow};
-use crate::routine_prerequisites::{has_volume_backup, steers_on_output_flow};
+use crate::routine_prerequisites::has_volume_backup;
 use variegated_hal::gpio::coordinated_dual_heating_element::HeaterLine;
 use variegated_hal::Supervision;
 use variegated_shot_plan::{button_shot_name, ShotPlan, Until};
@@ -157,18 +156,23 @@ impl<
 
     /// Whether the running shot looks at the scale: to end, or to hold its flow.
     fn shot_uses_scale(&self) -> bool {
-        self.group_brewing
-            && uses_output_flow(&self.configuration.ephemeral.group_brew_control_state)
-            || self.current_routine.as_ref().is_some_and(|running| {
-                running.final_weight().is_some() || steers_on_output_flow(&running.routine)
-            })
+        let control = &self.configuration.ephemeral.group_brew_control_state;
+        let flow = matches!(
+            control.mode,
+            GroupBrewControlMode::OutputFlowRate | GroupBrewControlMode::OutputFlowRateCurve
+        ) || control.limit == GroupBrewLimitMode::MaxOutputFlowRate;
+        self.group_brewing && flow
+            || self.current_routine.as_ref().is_some_and(|routine| routine.final_weight().is_some())
     }
 
-    /// What the group is held at right now: what was asked for, or without a scale the nearest
-    /// thing the machine can measure itself.
-    pub(super) fn brew_control_in_effect(&self) -> GroupBrewControlState {
-        let state = self.configuration.ephemeral.group_brew_control_state;
-        if self.operator.shot_without_scale() { on_input_flow(state) } else { state }
+    /// The flow out of the group, for the pump to follow. Without a scale the flow into it: once
+    /// the puck is soaked the two are the same.
+    pub(super) fn output_flow_for_control(&mut self) -> f32 {
+        if self.operator.shot_without_scale() {
+            self.input_flow_for_control()
+        } else {
+            self.group.get_output_flow_rate().unwrap_or(0.0)
+        }
     }
 
     /// Ask the rules what has to happen, and do it. Before the control loops, so that nothing
@@ -210,9 +214,7 @@ impl<
             log_warn!("Scale lost during a shot; going on by the flow meter");
             // From the scale's flow to the meter's, without a jump in pump speed.
             self.pump_pid_engagement.start_over();
-            if let Some(routine) = &mut self.current_routine {
-                routine.without_scale = true;
-            }
+            self.limit_engagement = Default::default();
         }
         if orders.stop_shot {
             // Whatever stopped it, it wasn't somebody deciding that the shot was good.
@@ -455,7 +457,7 @@ impl<
             return;
         }
         let routine = plan.for_teaching().to_routine(&button_shot_name(slot as usize));
-        self.launch_routine(button_routine(slot), 0, routine, None, false).await;
+        self.launch_routine(button_routine(slot), 0, routine, None).await;
         self.teaching = Some(Teaching { slot, plan });
         self.operator.start_teaching(TeachTarget::Button(button));
     }
@@ -537,7 +539,7 @@ impl<
         &mut self,
         routine: &RoutineExecutionContext<u8, DualBoilerSingleGroupConfiguration>,
     ) {
-        let Some(millilitres) = routine.volume_at_final_weight.filter(|ml| *ml >= 1.0) else { return };
+        let Some(millilitres) = routine.volume_at_final_weight().filter(|ml| *ml >= 1.0) else { return };
         let (index, routine_crc) = (routine.routine_index, routine.routine_crc);
         // Only the first time, and not for a shot that brings its own ml.
         if has_volume_backup(&routine.routine) || self.operator.record().learned_volume(index, routine_crc).is_some() {

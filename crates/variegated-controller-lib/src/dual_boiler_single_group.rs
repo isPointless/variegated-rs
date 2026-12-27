@@ -879,11 +879,12 @@ impl<
 
             // Handle routine execution
             //
-            // A scale that has just gone reads zero. The routine must not take that for a weight.
-            if self.scale_connected() == Some(false)
-                && let Some(routine) = &mut self.current_routine
-            {
-                routine.without_scale = true;
+            // A scale that has just gone reads zero, and the routine must not take that for a
+            // weight. The only place that tells it.
+            let without_scale =
+                self.scale_connected() == Some(false) || self.operator.shot_without_scale();
+            if let Some(routine) = &mut self.current_routine {
+                routine.without_scale |= without_scale;
             }
 
             // Held while the group is still shut: its steps count from the first water.
@@ -1263,7 +1264,7 @@ impl<
             .unwrap_or(0.0);
 
         let control_state = if self.group_brewing {
-            self.brew_control_in_effect()
+            self.configuration.ephemeral.group_brew_control_state
         } else {
             let mut off_state = self.configuration.ephemeral.group_brew_control_state;
             off_state.mode = GroupBrewControlMode::Off;
@@ -1296,13 +1297,13 @@ impl<
             GroupBrewControlMode::OutputFlowRate => {
                 self.pump_pid.setpoint = control_state.values.output_flow_rate as f32;
                 self.pump_pid.set_parameters(self.configuration.persistent.group.output_flow_rate_pid_parameters);
-                self.group.get_output_flow_rate().unwrap_or(0.0) as f32
+                self.output_flow_for_control()
             },
             GroupBrewControlMode::OutputFlowRateCurve => {
                 let target = control_state.values.output_flow_rate_curve.evaluate(elapsed_seconds);
                 self.pump_pid.setpoint = target;
                 self.pump_pid.set_parameters(self.configuration.persistent.group.output_flow_rate_pid_parameters);
-                self.group.get_output_flow_rate().unwrap_or(0.0) as f32
+                self.output_flow_for_control()
             },
             _ => 0.0,
         };
@@ -1735,11 +1736,9 @@ impl<
             let current_volume = self.input_volume;
             variegated_log::emit_event(DebugEvent::BrewStarted { group: SingleGroup.as_index() });
             self.group_brewing = true;
-            // Free brewing has nothing decided for it yet; a routine has.
-            let without_scale = match &self.current_routine {
-                Some(routine) => routine.without_scale,
-                None => self.situation.scale_connected == Some(false),
-            };
+            // A routine may have lost its scale before the brew, and then stays without.
+            let without_scale = self.scale_connected() == Some(false)
+                || self.current_routine.as_ref().is_some_and(|routine| routine.without_scale);
             self.operator.shot_started(without_scale);
             self.brew_start_time = Some(Instant::now());
             self.brew_start_input_volume = current_volume;
@@ -1993,8 +1992,7 @@ impl<
             }
             // A weight stop without a scale: by its ml, or when somebody said to go ahead. A shot
             // that only holds its flow by the scale needs no asking, the flow meter stands in.
-            let no_scale = self.situation.scale_connected == Some(false);
-            if no_scale
+            if self.scale_connected() == Some(false)
                 && crate::routine_prerequisites::ends_on_weight(&routine)
                 && without_scale == operate::WithoutScale::IfItHasVolume
                 && !self.has_volume(routine_index, routine_crc, &routine)
@@ -2005,7 +2003,7 @@ impl<
                 );
                 return;
             }
-            self.launch_routine(routine_index, routine_crc, routine, runtime_params, no_scale).await;
+            self.launch_routine(routine_index, routine_crc, routine, runtime_params).await;
         } else {
             log_error!("Routine not found: {}", routine_index);
         }
@@ -2018,7 +2016,6 @@ impl<
         routine_crc: u32,
         routine: variegated_controller_types::Routine,
         runtime_params: Option<RoutineParameters>,
-        without_scale: bool,
     ) {
         log_info!("Running routine");
 
@@ -2055,12 +2052,8 @@ impl<
             self.configuration.clone(),
             runtime_params
         );
-        routine_execution_context.without_scale = without_scale;
-        routine_execution_context.learned_volume = self
-            .operator
-            .record()
-            .learned_volume(routine_index, routine_crc)
-            .map(|millilitres| millilitres as f32);
+        let learned = self.operator.record().learned_volume(routine_index, routine_crc);
+        routine_execution_context.expect_volume(learned.map(|millilitres| millilitres as f32));
 
         // Start shot logging
         use variegated_controller_types::{ShotLogMetadata, ShotType, ShotStatus, RoutineExecutionMetadata};
@@ -2234,7 +2227,7 @@ impl<
             PumpQuantity::GroupFlowRate => (flow_params, self.input_flow_for_control()),
             PumpQuantity::OutputFlowRate => (
                 output_flow_params,
-                self.group.get_output_flow_rate().unwrap_or(0.0) as f32,
+                self.output_flow_for_control(),
             ),
         }
     }

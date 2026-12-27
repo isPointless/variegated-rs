@@ -42,7 +42,7 @@ pub mod single_boiler_state;
 pub mod pump_transfer;
 // And which loop owns the output when a limit is armed. Pure for the same reason.
 pub mod pump_limit;
-pub mod output_flow;
+pub mod cup;
 pub mod safe_values;
 // One implementation of every command that means the same thing on any machine, and the
 // trait that lets the two configurations share it. Ungated, which is what makes the command

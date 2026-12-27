@@ -181,10 +181,8 @@ pub struct RoutineExecutionContext<StateT, ConfigurationT> {
     /// This shot does without a scale, from the start or because it went away. Never goes back
     /// to `false` within a shot: a scale that returns may have a different zero point.
     pub(crate) without_scale: bool,
-    /// The ml this shot reached when an earlier run ended on weight, standing in for that weight.
-    pub(crate) learned_volume: Option<f32>,
-    /// Filled in when the shot's final weight is reached, for the machine to learn from.
-    pub(crate) volume_at_final_weight: Option<f32>,
+    /// Stands in for the scale from then on.
+    cup: crate::cup::Cup,
     /// Shot volume when the current step began: where a ramp over ml starts.
     step_start_volume: f32,
 
@@ -217,8 +215,7 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             step_start_time: None,
             parameters,
             without_scale: false,
-            learned_volume: None,
-            volume_at_final_weight: None,
+            cup: Default::default(),
             step_start_volume: 0.0,
             saved_state,
             saved_configuration,
@@ -235,7 +232,7 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
     }
 
     /// The weight this shot ends on: the highest one any step waits for. `None` without one.
-    pub(crate) fn final_weight(&self) -> Option<f32> {
+    pub fn final_weight(&self) -> Option<f32> {
         self.conditions()
             .filter_map(|condition| match condition {
                 StateCondition::OutputWeightAbove(_, pv) => Some(self.resolve_value(pv)),
@@ -244,20 +241,33 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             .reduce(f32::max)
     }
 
-    /// The ml at which this shot has about `grams` in the cup.
+    /// Tell how many ml this shot takes, for when the scale is gone before the coffee comes.
     ///
-    /// Known for the final weight: from an earlier run, or from the ml set beside it. An earlier
-    /// step's weight is counted back from there, because by then a gram out is a ml in.
-    fn volume_for_weight(&self, grams: f32) -> Option<f32> {
-        let final_weight = self.final_weight()?;
+    /// `learned` is from an earlier run. Otherwise it is the ml set beside the weight, if any.
+    pub fn expect_volume(&mut self, learned: Option<f32>) {
         let beside = || {
             self.conditions().find_map(|condition| match condition {
                 StateCondition::InputVolumeAboveWithoutScale(_, pv) => Some(self.resolve_value(pv)),
                 _ => None,
             })
         };
-        let final_volume = self.learned_volume.or_else(beside)?;
-        Some(final_volume - (final_weight - grams)).filter(|millilitres| *millilitres > 0.0)
+        if let Some((millilitres, grams)) = learned.or_else(beside).zip(self.final_weight()) {
+            self.cup.expect(millilitres, grams);
+        }
+    }
+
+    /// The ml this shot took, if it reached its final weight on the scale.
+    pub fn volume_at_final_weight(&self) -> Option<f32> {
+        self.cup.millilitres_for(self.final_weight()?)
+    }
+
+    /// What is in the cup: from the scale, or without one as good as the flow meter can tell.
+    fn weight(&self, status: &Status, group: GroupIndex) -> f32 {
+        if self.without_scale {
+            self.cup.estimate(shot_volume(status, group))
+        } else {
+            status.get_group_status(group).and_then(|state| state.output_weight).unwrap_or(0.0)
+        }
     }
 
     fn conditions(&self) -> impl Iterator<Item = &StateCondition> {
@@ -527,8 +537,7 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
                 }
             }
             
-            // Without a scale the shot is held on input flow (`crate::output_flow`), so that is
-            // also where its ramps start.
+            // Without a scale the flow meter stands in, so that is also where its ramps start.
             RoutineCommand::SetGroupOutputFlowRateWithTransition(idx, target_pv, transition_pv, origin) => {
                 let target_value = self.resolve_value(target_pv);
                 let transition_time = self.resolve_value(transition_pv);
@@ -548,17 +557,10 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
                             if self.without_scale { gs.input_flow_rate } else { gs.output_flow_rate }
                         }),
                         group.and_then(|gs| gs.brew_control_target.as_ref()),
-                        if self.without_scale {
-                            &[
-                                GroupBrewControlMode::GroupFlowRate,
-                                GroupBrewControlMode::GroupFlowRateCurve,
-                            ]
-                        } else {
-                            &[
-                                GroupBrewControlMode::OutputFlowRate,
-                                GroupBrewControlMode::OutputFlowRateCurve,
-                            ]
-                        },
+                        &[
+                            GroupBrewControlMode::OutputFlowRate,
+                            GroupBrewControlMode::OutputFlowRateCurve,
+                        ],
                     );
                     let curve = self.create_linear_transition_curve(
                         origin.unwrap_or(target_value), target_value, transition_time
@@ -658,9 +660,6 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             RoutineCommand::InferGroupFlowRateIntegral(idx, pv) => {
                 MachineCommand::InferGroupFlowRateIntegral(*idx, self.resolve_value(pv))
             }
-            RoutineCommand::InferGroupOutputFlowRateIntegral(idx, pv) if self.without_scale => {
-                MachineCommand::InferGroupFlowRateIntegral(*idx, self.resolve_value(pv))
-            }
             RoutineCommand::InferGroupOutputFlowRateIntegral(idx, pv) => {
                 MachineCommand::InferGroupOutputFlowRateIntegral(*idx, self.resolve_value(pv))
             }
@@ -686,6 +685,13 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             return self.transition_to(0, status);
         }
 
+        if !self.without_scale
+            && let Some((group, state)) = status.group_statuses.iter().next()
+            && let Some(grams) = state.output_weight
+        {
+            self.cup.weigh(grams, shot_volume(status, *group));
+        }
+
         // Check exit conditions
         let exits = self.routine.steps[self.current_step.unwrap()].exits.clone();
         for exit in &exits {
@@ -709,7 +715,6 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
                 RoutineExitCondition::StateConditionMet(condition) => {
                     if self.state_condition_met(condition, status) {
                         log_info!("State condition met: {:?}", condition);
-                        self.note_final_weight(condition, status);
                         return self.handle_exit(exit, status);
                     }
                 }
@@ -726,16 +731,6 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
         }
 
         self.volume_ramp(status).into_iter().collect()
-    }
-
-    /// Remember the volume at which the shot's final weight was reached.
-    fn note_final_weight(&mut self, condition: StateCondition, status: &Status) {
-        if let StateCondition::OutputWeightAbove(group, pv) = condition
-            && !self.without_scale
-            && Some(self.resolve_value(&pv)) == self.final_weight()
-        {
-            self.volume_at_final_weight = Some(shot_volume(status, group));
-        }
     }
 
     fn handle_exit(&mut self, exit: &RoutineExit, status: &Status) -> Vec<MachineCommand> {
@@ -825,25 +820,14 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
                 // WaterTapStatus doesn't currently track flow rate
                 false
             }
-            // Without a scale a weight is replaced by the ml that stand for it.
-            StateCondition::OutputWeightAbove(idx, pv) if self.without_scale => self
-                .volume_for_weight(self.resolve_value(&pv))
-                .is_some_and(|millilitres| shot_volume(status, idx) >= millilitres),
-            // A cup that is no longer weighed is not an empty cup. Before the shot has begun this
-            // is a step waiting for the scale to read zero, and there is nothing to wait for.
-            StateCondition::OutputWeightBelow(idx, _) if self.without_scale => {
-                status.get_group_status(idx).is_none_or(|group| group.current_brew.is_none())
-            }
             StateCondition::InputVolumeAboveWithoutScale(idx, pv) => {
                 self.without_scale && shot_volume(status, idx) > self.resolve_value(&pv)
             }
             StateCondition::OutputWeightAbove(idx, pv) => {
-                let threshold = self.resolve_value(&pv);
-                status.get_group_status(idx).map_or(false, |s| s.output_weight.unwrap_or(0.0) > threshold)
+                self.weight(status, idx) > self.resolve_value(&pv)
             }
             StateCondition::OutputWeightBelow(idx, pv) => {
-                let threshold = self.resolve_value(&pv);
-                status.get_group_status(idx).map_or(false, |s| s.output_weight.unwrap_or(0.0) < threshold)
+                self.weight(status, idx) < self.resolve_value(&pv)
             }
             StateCondition::InputVolumeAboveRelativeToStart(idx, pv) => {
                 let threshold = self.resolve_value(&pv);
@@ -2343,20 +2327,31 @@ mod shot_plan_engine_tests {
         assert!(!context.finished_executing);
         context.step(&status(95.0, Some(36.5)), None);
         assert!(context.finished_executing);
-        assert_eq!(context.volume_at_final_weight, Some(95.0));
+        // 36.5 g took 95 ml, so 36 g took half a ml less.
+        assert_eq!(context.volume_at_final_weight(), Some(94.5));
     }
 
     #[test]
     fn without_a_scale_there_is_no_waiting_for_zero() {
         let mut context = running(&weight_shot(None));
         context.without_scale = true;
+        // A step that waits for the scale to be tared would otherwise wait forever.
         let below = StateCondition::OutputWeightBelow(0, ParameterValue::Static(0.1));
-        // During the shot a reading of zero only means that nothing is weighing.
-        assert!(!context.state_condition_met(below, &status(20.0, Some(0.0))));
-        // Before it, a step that waits for the scale to be tared would wait forever.
-        let mut before = Status::new();
-        let _ = before.group_statuses.insert(0, GroupStatus::default());
-        assert!(context.state_condition_met(below, &before));
+        assert!(context.state_condition_met(below, &status(0.0, None)));
+    }
+
+    #[test]
+    fn a_shot_that_loses_its_scale_still_ends_at_its_weight() {
+        // Never run before, and no ml beside the weight.
+        let mut context = running(&weight_shot(None));
+        context.step(&status(60.0, Some(20.0)), None);
+        context.without_scale = true;
+        // Gone, which reads as zero.
+        context.step(&status(75.0, Some(0.0)), None);
+        assert!(!context.finished_executing);
+        context.step(&status(76.5, Some(0.0)), None);
+        assert!(context.finished_executing);
+        assert_eq!(context.volume_at_final_weight(), None, "an estimate is nothing to learn from");
     }
 
     #[test]
@@ -2368,7 +2363,7 @@ mod shot_plan_engine_tests {
         assert!(!context.finished_executing);
         context.step(&status(80.5, Some(0.0)), None);
         assert!(context.finished_executing);
-        assert_eq!(context.volume_at_final_weight, None);
+        assert_eq!(context.volume_at_final_weight(), None);
     }
 
     #[test]
@@ -2378,8 +2373,8 @@ mod shot_plan_engine_tests {
         context.without_scale = true;
         context.step(&status(200.0, None), None);
         assert!(!context.finished_executing, "nothing learned yet, so it carries on");
-        context.learned_volume = Some(77.0);
-        context.step(&status(77.0, None), None);
+        context.expect_volume(Some(77.0));
+        context.step(&status(77.5, None), None);
         assert!(context.finished_executing);
     }
 
@@ -2402,12 +2397,13 @@ mod shot_plan_engine_tests {
         );
         let mut context: RoutineExecutionContext<(), ()> =
             RoutineExecutionContext::new(RoutineIndex::Function(0), 0, routine, (), (), None);
+        context.expect_volume(None);
         context.step(&status(0.0, None), None);
         context.without_scale = true;
         // 80 ml for 36 g, so 54 ml for 10 g.
         context.step(&status(53.0, None), None);
         assert!(!context.finished_executing);
-        context.step(&status(54.0, None), None);
+        context.step(&status(54.5, None), None);
         assert!(context.finished_executing);
     }
 

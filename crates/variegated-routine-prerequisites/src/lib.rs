@@ -54,7 +54,7 @@
 #[cfg(test)]
 extern crate alloc;
 
-use variegated_controller_types::{Routine, RoutineCommand, RoutineExitCondition, StateCondition};
+use variegated_controller_types::{Routine, RoutineExitCondition, StateCondition};
 use variegated_controller_types::{
     MachineDefinition, PeripheralStatus, RoutinePrerequisite, SensorCapability,
 };
@@ -151,18 +151,6 @@ pub fn prerequisites_satisfied(
 /// Whether some step of this shot waits for a weight.
 pub fn ends_on_weight(routine: &Routine) -> bool {
     conditions(routine).any(|condition| matches!(condition, StateCondition::OutputWeightAbove(_, _)))
-}
-
-/// Whether some step of this shot holds or limits the flow that the scale measures.
-pub fn steers_on_output_flow(routine: &Routine) -> bool {
-    routine.steps.iter().flat_map(|step| &step.entry_command).any(|command| {
-        matches!(
-            command,
-            RoutineCommand::SetGroupOutputFlowRate(..)
-                | RoutineCommand::SetGroupOutputFlowRateWithTransition(..)
-                | RoutineCommand::SetGroupOutputFlowRateLimit(..)
-        )
-    })
 }
 
 /// Whether the shot brings its own ml for when there is no scale.
