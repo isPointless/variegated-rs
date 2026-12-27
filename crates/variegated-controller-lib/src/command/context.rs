@@ -31,7 +31,7 @@ use variegated_controller_types::timezone::TimezoneSetting;
 use variegated_controller_types::wifi::StoredWifiCredentials;
 use variegated_controller_types::{
     BoilerIndex, CommsStatus, GroupIndex, HeatingElementContentionStrategy, MachineCommand,
-    MachineMode, PumpConfiguration, ScaleSelector, ServiceAction, SteamWandIndex, StorageCommand,
+    MachineMode, Operation, PumpConfiguration, ScaleSelector, ServiceAction, SteamWandIndex, StorageCommand,
     TankConfiguration, TankIndex, ValveOpenType, WaterDispersalPumpStrategy, WaterTapIndex,
 };
 use variegated_log::{log_error, log_info, log_warn};
@@ -737,6 +737,16 @@ pub trait MachineCommandContext<'a>: 'a + crate::command::pump::PumpLoopContext 
 
     // ---- The dispatcher ---------------------------------------------------------------
 
+    /// Carry out something the on-machine controls asked for.
+    ///
+    /// Provided, and refusing, so that a machine without those controls needs no code for them.
+    async fn operate(&mut self, operation: Operation) {
+        // Not a request: every panel reports its presses, and most machines have no use for it.
+        if operation != Operation::ButtonPressed {
+            super::refuse("Operate", "this machine has no on-machine controls");
+        }
+    }
+
     /// Carry out a command.
     ///
     /// **The only `match` over `MachineCommand` in this crate, and exhaustive.** A variant
@@ -989,6 +999,7 @@ pub trait MachineCommandContext<'a>: 'a + crate::command::pump::PumpLoopContext 
 
             // ---- Service operations ----
             MachineCommand::SetServiceAction(action) => self.set_service_action(action).await,
+            MachineCommand::Operate(operation) => self.operate(operation).await,
 
             // ---- The rest ----
             MachineCommand::UpdateCommsStatus(status) => self.set_comms_status(status),

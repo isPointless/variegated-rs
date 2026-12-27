@@ -5502,6 +5502,7 @@ dependencies = [
  "variegated-log",
  "variegated-pio-spi-sd-card",
  "variegated-routine-prerequisites",
+ "variegated-shot-plan",
  "variegated-timekeeping",
 ]
 

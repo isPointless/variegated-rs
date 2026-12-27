@@ -33,6 +33,7 @@ pub mod routine_prerequisites;
 // this one for two function calls, which costs a host test binary three `embassy-time`
 // link-time providers.
 pub mod routine_progress;
+pub mod operation;
 pub mod settings;
 // Ungated, unlike the controller below: the mode table is pure and its interesting property
 // -- that no mode is a dead end -- is one a host test can state.

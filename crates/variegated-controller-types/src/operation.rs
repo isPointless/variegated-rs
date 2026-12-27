@@ -154,6 +154,9 @@ pub struct OperatorRecord {
     pub settings: OperatorSettings,
     /// Mode and targets of free brewing. `None` until they are first changed.
     pub free_brew: Option<GroupBrewControlState>,
+    /// The first start question has been answered at least once since the machine was set up or
+    /// reset. Until then it is asked at every power-up, also when the time is known.
+    pub first_start_answered: bool,
     /// The full check of the first start failed, so the coffee boiler must not heat.
     pub coffee_not_full: bool,
     /// The level probe kept reading wet while the steam boiler was being emptied.
@@ -431,6 +434,8 @@ pub enum Operation {
     ForgetScale,
     /// Erase everything stored and restart. Only while off.
     ResetToDefaults,
+    /// A schedule wants the machine off. Waits for a running shot and a minute of rest.
+    ScheduledOff,
 }
 
 #[cfg(feature = "defmt")]
@@ -451,6 +456,7 @@ impl defmt::Format for Operation {
             Operation::SaveScale => defmt::write!(f, "SaveScale"),
             Operation::ForgetScale => defmt::write!(f, "ForgetScale"),
             Operation::ResetToDefaults => defmt::write!(f, "ResetToDefaults"),
+            Operation::ScheduledOff => defmt::write!(f, "ScheduledOff"),
         }
     }
 }

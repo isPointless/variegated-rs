@@ -205,7 +205,8 @@ fn state_progress(
 
         // Volume *since the brew started*, which the group status already reports
         // relative to that point -- see `current_brew.brew_input_volume`.
-        StateCondition::InputVolumeAboveRelativeToStart(group, target) => Some(ExitProgress {
+        StateCondition::InputVolumeAboveRelativeToStart(group, target)
+        | StateCondition::InputVolumeAboveWithoutScale(group, target) => Some(ExitProgress {
             current: status
                 .get_group_status(*group)
                 .and_then(|g| g.current_brew.as_ref())

@@ -1094,7 +1094,8 @@ impl DisplayController {
             StateCondition::OutputWeightBelow(_, _) => {
                 "Waiting for output".into()
             }
-            StateCondition::InputVolumeAboveRelativeToStart(_, _) => {
+            StateCondition::InputVolumeAboveRelativeToStart(_, _)
+            | StateCondition::InputVolumeAboveWithoutScale(_, _) => {
                 "Waiting for volume".into()
             }
             StateCondition::GroupOutputConductivityAbove(_, _)
