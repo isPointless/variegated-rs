@@ -27,6 +27,7 @@ type ConditionType =
   | 'OutputWeightAbove'
   | 'OutputWeightBelow'
   | 'InputVolumeAboveRelativeToStart'
+  | 'InputVolumeAboveWithoutScale'
   | 'GroupOutputConductivityAbove'
   | 'GroupOutputConductivityBelow'
   | 'GroupExtractionRateAbove'
@@ -74,6 +75,7 @@ const THRESHOLD_CONDITIONS = [
   'OutputWeightAbove',
   'OutputWeightBelow',
   'InputVolumeAboveRelativeToStart',
+  'InputVolumeAboveWithoutScale',
   'GroupOutputConductivityAbove',
   'GroupOutputConductivityBelow',
   'GroupExtractionRateAbove',
@@ -197,6 +199,7 @@ export function StateConditionEditor({ condition, onChange, parameters, derivedP
       case 'OutputWeightBelow':
         return 'Grams';
       case 'InputVolumeAboveRelativeToStart':
+      case 'InputVolumeAboveWithoutScale':
         return 'Milliliters';
       case 'GroupOutputConductivityAbove':
       case 'GroupOutputConductivityBelow':
@@ -249,6 +252,11 @@ export function StateConditionEditor({ condition, onChange, parameters, derivedP
               {
                 value: 'InputVolumeAboveRelativeToStart',
                 label: 'Input volume since the start is above',
+                group: 'Group',
+              },
+              {
+                value: 'InputVolumeAboveWithoutScale',
+                label: 'Input volume is above, when there is no scale',
                 group: 'Group',
               },
 

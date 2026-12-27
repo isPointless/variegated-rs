@@ -48,7 +48,7 @@ function suggestedZones(): string[] {
  *
  * # The machine can refuse a zone, and this is how you find out
  *
- * The firmware carries a tz database trimmed at build time, so it knows only a few zones. A
+ * The firmware carries a tz database trimmed at build time, so it knows the zones its own panel offers and no others. A
  * name it does not have is refused and logged, and it keeps the zone it had — storing an
  * unresolvable name would leave this panel displaying a zone the scheduler is not using.
  *
@@ -93,7 +93,7 @@ export const TimezonePanel = memo(({ timezone }: TimezonePanelProps) => {
             field's guidance belongs -- below the control, not between the label and it. */}
         <Field
           label="IANA zone name"
-          help="Schedules fire on this zone, and it is what the machine's own clock shows. Shot logs are always recorded in UTC and are unaffected. Blank means UTC. This firmware carries only a few zones — one it does not have is refused, and the field snaps back to what it kept."
+          help="Schedules fire on this zone, and it is what the machine's own clock shows. Shot logs are always recorded in UTC and are unaffected. Blank means UTC. The machine knows the zones its own display offers. Another one is refused, and the field snaps back to what it kept."
         >
           {(control) => (
             <TextInput

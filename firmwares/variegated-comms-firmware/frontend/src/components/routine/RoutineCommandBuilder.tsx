@@ -1,8 +1,12 @@
 import { useState } from 'preact/hooks';
 import { Button, Dialog, Field, Select, tokens } from '@variegated-coffee/ui';
-import { RoutineCommand, ParameterValue, RoutineParameter, DerivedParameter, ParameterUnit, TransitionOrigin } from '../../schemas/schemas';
+import { GroupBrewControlMode, RoutineCommand, ParameterValue, RoutineParameter, DerivedParameter, ParameterUnit, TransitionOrigin } from '../../schemas/schemas';
 import { ParameterValueEditor } from './ParameterValueEditor';
 import { EntitySelector, EntityType } from '../EntitySelector';
+import { commandFrom, fieldsOf } from '../../utils/routineCommandFields';
+import { volumeRampQuantity } from '../../utils/routineCommandText';
+
+type CommandType = RoutineCommand['type'];
 
 interface RoutineCommandBuilderProps {
   command: RoutineCommand | null;
@@ -12,104 +16,9 @@ interface RoutineCommandBuilderProps {
   derivedParameters: DerivedParameter[];
 }
 
-type CommandType =
-  | 'StartBrewing'
-  | 'StopBrewing'
-  | 'TareGroupScale'
-  | 'StartPumpingToWaterTap'
-  | 'StopPumpingToWaterTap'
-  | 'StartSteaming'
-  | 'StopSteaming'
-  | 'SetSteamValveOpenness'
-  | 'SetBoilerTemperature'
-  | 'SetBoilerPressure'
-  | 'SetGroupFlowRate'
-  | 'SetGroupPressure'
-  | 'SetGroupOutputFlowRate'
-  | 'SetGroupFixedDutyCycle'
-  | 'SetGroupFullOn'
-  | 'SetGroupOff'
-  | 'SetBoilerOff'
-  | 'SetGroupFlowRateWithTransition'
-  | 'SetGroupPressureWithTransition'
-  | 'SetGroupOutputFlowRateWithTransition'
-  | 'SetGroupFixedDutyCycleWithTransition'
-  | 'InferGroupPressureIntegral'
-  | 'InferGroupFlowRateIntegral'
-  | 'InferGroupOutputFlowRateIntegral';
-
-function getCommandType(command: RoutineCommand): CommandType {
-  return command.type as CommandType;
-}
-
-/** Whether `v` is a tagged variant with one of the given tags. */
-function hasTag<T extends string>(v: unknown, tags: readonly T[]): v is { type: T } {
-  return (
-    typeof v === 'object' &&
-    v !== null &&
-    tags.includes((v as { type?: unknown }).type as T)
-  );
-}
-
-// Enumerated rather than "anything with a `type`", because the hazard being guarded against
-// is reading one of these *as the other* if a payload's positions ever shift. A tag outside
-// the set falls back to the default, which is the safe direction -- but it does mean a new
-// variant must be added here or it will not load back into the editor.
-const PARAMETER_VALUE_TAGS = ['Static', 'Parameter', 'DerivedParameter'] as const;
-const TRANSITION_ORIGIN_TAGS = ['Value', 'CurrentTarget', 'CurrentValue'] as const;
-
-/**
- * What an existing command was carrying, for the editor to open on.
- *
- * **This is the whole of the bug it was written for.** The `command` prop was read for
- * exactly two things -- which type to select, and whether the dialog says "Edit" or "Add" --
- * so every field reverted to its default the moment a saved command was reopened. A
- * transition saved at 9 bar over 5 seconds came back as 0 bar over 1 second, and pressing
- * save wrote those numbers back over the real ones. Every value-carrying command was
- * affected; a transition is simply where it is most visible, having three fields to lose.
- *
- * Read positionally rather than by a per-variant switch, mirroring `handleSave` in reverse.
- * Every command this builder offers is either a bare index or `[index, value, time?,
- * origin?]`, so one path serves all of them -- and a switch would be twenty branches that
- * have to stay in step with the twenty that write them.
- */
-export function fieldsOf(command: RoutineCommand | null): {
-  index: number;
-  value: ParameterValue;
-  transitionTime: ParameterValue;
-  origin: TransitionOrigin;
-} {
-  const defaults = {
-    index: 0,
-    value: { type: 'Static', value: 0 } as ParameterValue,
-    transitionTime: { type: 'Static', value: 1 } as ParameterValue,
-    // See the note on the state below for why the default is the target.
-    origin: { type: 'CurrentTarget' } as TransitionOrigin,
-  };
-
-  if (!command || !('value' in command)) return defaults;
-
-  const payload = (command as { value: unknown }).value;
-  // A command that carries nothing but which boiler or group it acts on.
-  if (typeof payload === 'number') return { ...defaults, index: payload };
-  if (!Array.isArray(payload)) return defaults;
-
-  const [index, value, time, origin] = payload as unknown[];
-  return {
-    index: typeof index === 'number' ? index : defaults.index,
-    value: hasTag(value, PARAMETER_VALUE_TAGS) ? (value as ParameterValue) : defaults.value,
-    transitionTime: hasTag(time, PARAMETER_VALUE_TAGS)
-      ? (time as ParameterValue)
-      : defaults.transitionTime,
-    origin: hasTag(origin, TRANSITION_ORIGIN_TAGS)
-      ? (origin as TransitionOrigin)
-      : defaults.origin,
-  };
-}
-
 export function RoutineCommandBuilder({ command, onSave, onCancel, parameters, derivedParameters }: RoutineCommandBuilderProps) {
   const [commandType, setCommandType] = useState<CommandType>(
-    command ? getCommandType(command) : 'StartBrewing'
+    command ? command.type : 'StartBrewing'
   );
   // Seeded from the command being edited rather than from fixed defaults -- see `fieldsOf`.
   const initial = fieldsOf(command);
@@ -131,85 +40,13 @@ export function RoutineCommandBuilder({ command, onSave, onCancel, parameters, d
   const origin: TransitionOrigin =
     transitionOrigin.type === 'Value' ? { type: 'Value', value: originValue } : transitionOrigin;
 
+  const [mode, setMode] = useState<GroupBrewControlMode>(initial.mode);
+  const [start, setStart] = useState<ParameterValue>(initial.start);
+  const [untilMl, setUntilMl] = useState<ParameterValue>(initial.untilMl);
+  const overWater = commandType === 'RampGroupTargetOverVolume';
+
   const handleSave = () => {
-    let cmd: RoutineCommand;
-
-    switch (commandType) {
-      case 'StartBrewing':
-        cmd = { type: 'StartBrewing', value: index };
-        break;
-      case 'StopBrewing':
-        cmd = { type: 'StopBrewing', value: index };
-        break;
-      case 'TareGroupScale':
-        cmd = { type: 'TareGroupScale', value: index };
-        break;
-      case 'StartPumpingToWaterTap':
-        cmd = { type: 'StartPumpingToWaterTap', value: index };
-        break;
-      case 'StopPumpingToWaterTap':
-        cmd = { type: 'StopPumpingToWaterTap', value: index };
-        break;
-      case 'StartSteaming':
-        cmd = { type: 'StartSteaming', value: index };
-        break;
-      case 'StopSteaming':
-        cmd = { type: 'StopSteaming', value: index };
-        break;
-      case 'SetSteamValveOpenness':
-        cmd = { type: 'SetSteamValveOpenness', value: [index, value] };
-        break;
-      case 'SetBoilerTemperature':
-        cmd = { type: 'SetBoilerTemperature', value: [index, value] };
-        break;
-      case 'SetBoilerPressure':
-        cmd = { type: 'SetBoilerPressure', value: [index, value] };
-        break;
-      case 'SetGroupFlowRate':
-        cmd = { type: 'SetGroupFlowRate', value: [index, value] };
-        break;
-      case 'SetGroupPressure':
-        cmd = { type: 'SetGroupPressure', value: [index, value] };
-        break;
-      case 'SetGroupOutputFlowRate':
-        cmd = { type: 'SetGroupOutputFlowRate', value: [index, value] };
-        break;
-      case 'SetGroupFixedDutyCycle':
-        cmd = { type: 'SetGroupFixedDutyCycle', value: [index, value] };
-        break;
-      case 'SetGroupFullOn':
-        cmd = { type: 'SetGroupFullOn', value: index };
-        break;
-      case 'SetGroupOff':
-        cmd = { type: 'SetGroupOff', value: index };
-        break;
-      case 'SetBoilerOff':
-        cmd = { type: 'SetBoilerOff', value: index };
-        break;
-      case 'SetGroupFlowRateWithTransition':
-        cmd = { type: 'SetGroupFlowRateWithTransition', value: [index, value, transitionTime, origin] };
-        break;
-      case 'SetGroupPressureWithTransition':
-        cmd = { type: 'SetGroupPressureWithTransition', value: [index, value, transitionTime, origin] };
-        break;
-      case 'SetGroupOutputFlowRateWithTransition':
-        cmd = { type: 'SetGroupOutputFlowRateWithTransition', value: [index, value, transitionTime, origin] };
-        break;
-      case 'SetGroupFixedDutyCycleWithTransition':
-        cmd = { type: 'SetGroupFixedDutyCycleWithTransition', value: [index, value, transitionTime, origin] };
-        break;
-      case 'InferGroupPressureIntegral':
-        cmd = { type: 'InferGroupPressureIntegral', value: [index, value] };
-        break;
-      case 'InferGroupFlowRateIntegral':
-        cmd = { type: 'InferGroupFlowRateIntegral', value: [index, value] };
-        break;
-      case 'InferGroupOutputFlowRateIntegral':
-        cmd = { type: 'InferGroupOutputFlowRateIntegral', value: [index, value] };
-        break;
-    }
-
-    onSave(cmd);
+    onSave(commandFrom(commandType, { index, value, transitionTime, origin, mode, start, untilMl }));
   };
 
   const needsIndex = true; // All commands need an index
@@ -227,12 +64,17 @@ export function RoutineCommandBuilder({ command, onSave, onCancel, parameters, d
     'SetGroupFixedDutyCycleWithTransition',
     'InferGroupPressureIntegral',
     'InferGroupFlowRateIntegral',
-    'InferGroupOutputFlowRateIntegral'
+    'InferGroupOutputFlowRateIntegral',
+    'SetGroupPressureLimit',
+    'SetGroupFlowRateLimit',
+    'SetGroupOutputFlowRateLimit',
+    'RampGroupTargetOverVolume'
   ].includes(commandType);
 
   const needsTransition = commandType.includes('WithTransition');
 
   const getValueUnit = (): ParameterUnit | null => {
+    if (overWater) return volumeRampQuantity(mode).unit;
     if (commandType.includes('Temperature')) return { type: 'Celsius' };
     if (commandType.includes('Pressure')) return { type: 'Bar' };
     if (commandType.includes('FlowRate')) return { type: 'MillilitersPerSecond' };
@@ -294,6 +136,13 @@ export function RoutineCommandBuilder({ command, onSave, onCancel, parameters, d
                 { value: 'SetGroupOutputFlowRateWithTransition', label: 'Ramp to an output flow rate', group: 'Group — ramped' },
                 { value: 'SetGroupFixedDutyCycleWithTransition', label: 'Ramp to a duty cycle', group: 'Group — ramped' },
 
+                { value: 'RampGroupTargetOverVolume', label: 'Move a target over water', group: 'Group — ramped' },
+
+                { value: 'SetGroupPressureLimit', label: 'Limit the pressure', group: 'Group — limits' },
+                { value: 'SetGroupFlowRateLimit', label: 'Limit the flow rate', group: 'Group — limits' },
+                { value: 'SetGroupOutputFlowRateLimit', label: 'Limit the output flow rate', group: 'Group — limits' },
+                { value: 'ClearGroupLimit', label: 'Remove the limit', group: 'Group — limits' },
+
                 { value: 'InferGroupPressureIntegral', label: 'Infer the pressure integral', group: 'Group — bumpless transfer' },
                 { value: 'InferGroupFlowRateIntegral', label: 'Infer the flow rate integral', group: 'Group — bumpless transfer' },
                 { value: 'InferGroupOutputFlowRateIntegral', label: 'Infer the output flow rate integral', group: 'Group — bumpless transfer' },
@@ -320,16 +169,56 @@ export function RoutineCommandBuilder({ command, onSave, onCancel, parameters, d
           />
         )}
 
+        {/* A ramp over water says what it moves and where it starts, before where it ends. */}
+        {overWater && (
+          <>
+            <Field label="What moves">
+              {(control) => (
+                <Select
+                  {...control}
+                  value={mode.type}
+                  onChange={(next) => setMode({ type: next } as GroupBrewControlMode)}
+                  options={[
+                    { value: 'Pressure', label: 'Pressure' },
+                    { value: 'GroupFlowRate', label: 'Flow rate' },
+                    { value: 'FixedDutyCycle', label: 'Duty cycle' },
+                  ]}
+                />
+              )}
+            </Field>
+            <ParameterValueEditor
+              value={start}
+              onChange={setStart}
+              label="From"
+              unit={getValueUnit()}
+              parameters={parameters}
+              derivedParameters={derivedParameters}
+            />
+          </>
+        )}
+
         {/* Value (for parameterizable commands) */}
         {needsValue && (
           <ParameterValueEditor
             value={value}
             onChange={setValue}
-            label={commandType.includes('Temperature') ? 'Temperature' :
+            label={overWater ? 'To' :
+                   commandType.includes('Temperature') ? 'Temperature' :
                    commandType.includes('Pressure') ? 'Pressure' :
                    commandType.includes('FlowRate') ? 'Flow Rate' :
                    commandType.includes('DutyCycle') ? 'Duty Cycle' : 'Value'}
             unit={getValueUnit()}
+            parameters={parameters}
+            derivedParameters={derivedParameters}
+          />
+        )}
+
+        {overWater && (
+          <ParameterValueEditor
+            value={untilMl}
+            onChange={setUntilMl}
+            label="Reached at (water since the start of the shot)"
+            unit={{ type: 'Milliliters' }}
             parameters={parameters}
             derivedParameters={derivedParameters}
           />

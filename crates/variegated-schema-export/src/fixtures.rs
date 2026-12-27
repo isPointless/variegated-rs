@@ -388,6 +388,37 @@ fn status_maximal() -> Status {
         // a hard-coded constant -- and `Option` is exactly where postcard's encoding
         // differs between the cases.
         sd_card_present: Some(true),
+        operation: operation(),
+    }
+}
+
+/// The on-machine controls' block with something in every field, and nothing at its default.
+fn operation() -> OperationStatus {
+    OperationStatus {
+        warnings: heapless::Vec::from_slice(&[Warning::PumpStopped, Warning::LevelProbeBad]).expect("fits"),
+        procedure: Some(ProcedureStatus::BackflushResting { round: 3, rounds: 10, seconds_left: 5 }),
+        question: Some(StartupQuestion::FirstStart),
+        teaching: Some(TeachTarget::Button(2)),
+        teach_count: 7,
+        last_teach: Some(TeachResult {
+            target: TeachTarget::HotWater,
+            saved: true,
+            seconds: 27,
+            millilitres: Some(38),
+            grams: Some(300),
+            step: 3,
+            steps: 4,
+        }),
+        hot_water: Some(HotWaterStatus { elapsed_seconds: 12, target_seconds: 30 }),
+        brew_heater_on: false,
+        steam_heater_on: true,
+        next_start: Some(NextStart { weekday: chrono::Weekday::Thu, hour: 6, minute: 45, beyond_a_day: true }),
+        scale: Some(ScaleStatus {
+            name: "LUNAR-A1B2C3".try_into().expect("fits"),
+            connected: false,
+            saved: true,
+        }),
+        shot_on_volume: true,
     }
 }
 
@@ -413,6 +444,7 @@ fn status_minimal() -> Status {
         // `None`, not `Some(false)` -- the third state, which is the one a `bool` could
         // never have expressed and the one a UI is most likely to render wrongly.
         sd_card_present: None,
+        operation: OperationStatus::default(),
     }
 }
 
@@ -556,6 +588,7 @@ fn machine_commands() -> Vec<MachineCommand> {
             SetTankConfiguration(..) => {}
             SetServiceAction(_) => {}
             TakeOverRoutine => {}
+            Operate(_) => {}
         }
     }
 
@@ -807,7 +840,80 @@ fn machine_commands() -> Vec<MachineCommand> {
         // assumes discriminant zero fails here instead of round-tripping by luck.
         SetServiceAction(Some(variegated_controller_types::ServiceAction::OpenTeaSolenoid)),
         TakeOverRoutine,
+        Operate(Operation::Set(OperatorSetting::LightWhenHot(PanelLight::Breathing))),
     ]
+}
+
+/// Every [`Operation`], and every [`OperatorSetting`] in its first one.
+fn operations() -> Vec<Operation> {
+    use Operation::*;
+
+    #[allow(dead_code)]
+    fn exhaustive(operation: &Operation) {
+        // No `_` arm, deliberately: a new variant belongs in the list below.
+        match operation {
+            Set(_) | StartProcedure(_) | AdvanceProcedure | StepProcedureBack | StopProcedure
+            | DeclineFirstStart | SkipQuestion | SetClock(_) | Teach(_) | RunWithoutScale(_)
+            | ButtonPressed | SaveScale | ForgetScale | ResetToDefaults | ScheduledOff => {}
+        }
+    }
+
+    vec![
+        Set(OperatorSetting::BoilerGuard(true)),
+        Set(OperatorSetting::HeatWithoutTank(HeatWithoutTank::On)),
+        Set(OperatorSetting::HeatDisabled(true)),
+        Set(OperatorSetting::FillWhileDispensing(true)),
+        Set(OperatorSetting::LightWhenOff(PanelLight::Dimmed)),
+        Set(OperatorSetting::LightWhenHeating(PanelLight::Breathing)),
+        Set(OperatorSetting::LightWhenHot(PanelLight::On)),
+        Set(OperatorSetting::HotWaterSeconds(30)),
+        StartProcedure(Procedure::Backflush),
+        AdvanceProcedure,
+        StepProcedureBack,
+        StopProcedure,
+        DeclineFirstStart,
+        SkipQuestion,
+        SetClock(ManualTime { weekday: chrono::Weekday::Sun, hour: 23, minute: 59 }),
+        Teach(TeachTarget::Button(4)),
+        RunWithoutScale(RoutineIndex::Function(3)),
+        ButtonPressed,
+        SaveScale,
+        ForgetScale,
+        ResetToDefaults,
+        ScheduledOff,
+    ]
+}
+
+/// Shots exactly as the machine's own plan screens and teach store them.
+///
+/// The web page has to give each back byte for byte when it is opened and saved: the machine
+/// takes its own shots apart by their exact shape, and one that came back different would be
+/// "made on the web" from then on.
+fn machine_shots() -> Vec<Routine> {
+    use variegated_shot_plan::{button_shot_name, PlanStep, ShotPlan, Target, Until};
+
+    let until = |seconds, millilitres, grams| Until { seconds, millilitres, grams };
+    // One of everything the plan screens can make: each target, both kinds of ramp, a limit on
+    // either side, and steps that end on time, ml, weight, and a later step's ml.
+    let everything = ShotPlan {
+        stop: until(Some(45), Some(60), Some(36)),
+        steps: [
+            PlanStep { target: Target::Flow, value: 35, end: None, limit: Some(30), until: until(None, Some(12), None) },
+            PlanStep { target: Target::Duty, value: 0, end: None, limit: None, until: until(Some(10), None, None) },
+            PlanStep { target: Target::Pressure, value: 20, end: Some(90), limit: Some(40), until: until(Some(8), None, None) },
+            PlanStep { target: Target::Pressure, value: 90, end: None, limit: None, until: until(None, Some(40), Some(20)) },
+            PlanStep { target: Target::Flow, value: 25, end: Some(15), limit: Some(90), until: until(None, Some(55), None) },
+            PlanStep { target: Target::Pressure, value: 60, end: None, limit: Some(20), until: Until::default() },
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let mut shots: Vec<Routine> = (0..4)
+        .map(|slot| ShotPlan::default_for(slot).to_routine(&button_shot_name(slot)))
+        .collect();
+    shots.push(everything.to_routine("Everything"));
+    shots.push(everything.for_teaching().to_routine("Teaching"));
+    shots
 }
 
 /// An annotation block using every key kind and every value kind.
@@ -1087,6 +1193,8 @@ pub fn all() -> Vec<Fixture> {
         fixture("status_maximal", "StatusSchema", &status_maximal()),
         fixture("status_minimal", "StatusSchema", &status_minimal()),
         fixture("machine_commands", "seq:MachineCommandSchema", &machine_commands()),
+        fixture("operations", "seq:OperationSchema", &operations()),
+        fixture("machine_shots", "seq:RoutineSchema", &machine_shots()),
         // The envelope itself, including the struct variant with the borrowed field --
         // the one place in the tree with a `#[serde(borrow)]`.
         fixture(

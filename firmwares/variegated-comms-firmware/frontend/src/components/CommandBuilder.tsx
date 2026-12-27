@@ -246,7 +246,10 @@ export function CommandBuilder({ command, onSave, onCancel }: CommandBuilderProp
                 options={[
                   { value: 'On', label: 'On' },
                   { value: 'Off', label: 'Off' },
-                  { value: 'PowerSaveStandby', label: 'Power save standby' },
+                  // Not offered any more; shown while an old schedule still holds it.
+                  ...(machineMode === 'PowerSaveStandby'
+                    ? [{ value: 'PowerSaveStandby', label: 'Standby (does the same as Off)' }]
+                    : []),
                 ]}
               />
             )}

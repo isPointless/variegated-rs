@@ -24,6 +24,8 @@ path = "src/main.rs"
 variegated-postcard-schema = { path = "../variegated-postcard-schema", features = ["heapless", "chrono"] }
 variegated-controller-types = { path = "../variegated-controller-types", default-features = false, features = ["schema", "std"] }
 variegated-comms-api-types = { path = "../variegated-comms-api-types", features = ["schema"] }
+# For the fixtures only: shots as the machine's own plan screens store them.
+variegated-shot-plan = { path = "../variegated-shot-plan" }
 # For the fixtures only: `PidOut`'s fields and `Limits::new_with_limits`, which the
 # controller-types aliases do not re-export.
 variegated-control-algorithm = { path = "../variegated-control-algorithm", features = ["serde"] }

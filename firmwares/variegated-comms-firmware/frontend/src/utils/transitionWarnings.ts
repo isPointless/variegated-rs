@@ -56,6 +56,14 @@ function quantityAfter(command: RoutineCommand): Quantity | null {
     case 'SetGroupFullOn':
     case 'SetGroupOff':
       return 'nothing';
+    // Carries its own start value, so it never depends on the step before it.
+    case 'RampGroupTargetOverVolume':
+      switch (command.value[1].type) {
+        case 'Pressure': return 'pressure';
+        case 'GroupFlowRate': return 'flow rate';
+        case 'FixedDutyCycle': return 'duty cycle';
+        default: return null;
+      }
     default:
       return null;
   }

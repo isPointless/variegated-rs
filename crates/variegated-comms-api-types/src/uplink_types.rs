@@ -90,7 +90,21 @@ use crate::ws_types::{EncodedPayload, QueryOutcome};
 /// A drift audit against the frozen v2 file was run before this bump: the two schemas differ in
 /// these four fields and in nothing else — no reordering, no renames, no width changes,
 /// nothing removed. So v3 carries these four and nothing more.
-pub const UPLINK_SCHEMA_VERSION: u32 = 3;
+/// # v4
+///
+/// Running the machine from its own panel. Appended fields:
+///
+/// - `Status.operation`: warnings, the running procedure or question, teaching, hot water, the
+///   heaters' outputs, the next scheduled start and the connected scale.
+/// - `Configuration.operator`, `temporary_scale` and `scales_released`.
+///
+/// And appended variants: `BluetoothDriverKind` from `Felicita` (5) up to and including
+/// `CoffeeScale` (22), `RefusalReason` from `Busy`, `StateCondition::InputVolumeAboveWithoutScale` and
+/// `RoutineCommand::RampGroupTargetOverVolume`.
+///
+/// Every message that carries a `Status` or a `Configuration` is longer, so a v3 reader can not
+/// follow it.
+pub const UPLINK_SCHEMA_VERSION: u32 = 4;
 
 /// Plaintext bytes per sealed frame within a record.
 ///

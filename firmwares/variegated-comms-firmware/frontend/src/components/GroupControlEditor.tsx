@@ -39,7 +39,6 @@ const MODES = [
   { value: 'FixedDutyCycle', label: 'Fixed duty cycle', group: 'Pump directly' },
   { value: 'FixedDutyCycleCurve', label: 'Follow a curve', group: 'Pump directly' },
   { value: 'FullOn', label: 'Full on', group: 'Pump directly' },
-  { value: 'Off', label: 'Off', group: 'Pump directly' },
 ];
 
 export const GroupControlEditor = ({
@@ -135,7 +134,12 @@ export const GroupControlEditor = ({
             {...control}
             value={mode.type}
             onChange={(value) => setMode({ type: value } as GroupBrewControlMode)}
-            options={MODES}
+            // Off is not offered: the group would never open. Shown while it is still stored.
+            options={
+              mode.type === 'Off'
+                ? [...MODES, { value: 'Off', label: 'Off', group: 'Pump directly' }]
+                : MODES
+            }
           />
         )}
       </Field>

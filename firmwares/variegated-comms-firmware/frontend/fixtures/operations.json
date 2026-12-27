@@ -1,0 +1,72 @@
+[
+  {
+    "Set": {
+      "BoilerGuard": true
+    }
+  },
+  {
+    "Set": {
+      "HeatWithoutTank": "On"
+    }
+  },
+  {
+    "Set": {
+      "HeatDisabled": true
+    }
+  },
+  {
+    "Set": {
+      "FillWhileDispensing": true
+    }
+  },
+  {
+    "Set": {
+      "LightWhenOff": "Dimmed"
+    }
+  },
+  {
+    "Set": {
+      "LightWhenHeating": "Breathing"
+    }
+  },
+  {
+    "Set": {
+      "LightWhenHot": "On"
+    }
+  },
+  {
+    "Set": {
+      "HotWaterSeconds": 30
+    }
+  },
+  {
+    "StartProcedure": "Backflush"
+  },
+  "AdvanceProcedure",
+  "StepProcedureBack",
+  "StopProcedure",
+  "DeclineFirstStart",
+  "SkipQuestion",
+  {
+    "SetClock": {
+      "weekday": "Sun",
+      "hour": 23,
+      "minute": 59
+    }
+  },
+  {
+    "Teach": {
+      "Button": 4
+    }
+  },
+  {
+    "RunWithoutScale": {
+      "Function": 3
+    }
+  },
+  "ButtonPressed",
+  "SaveScale",
+  "ForgetScale",
+  "ResetToDefaults",
+  "ScheduledOff"
+]

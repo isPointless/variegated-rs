@@ -2,9 +2,10 @@ import { useState } from 'preact/hooks';
 import { Alert, Badge, Button, EmptyState, tokens, useDialogs } from '@variegated-coffee/ui';
 import { RoutineStep, RoutineParameter, DerivedParameter } from '../../schemas/schemas';
 import { StepEditor } from './StepEditor';
-import { getRoutineCommandSummary } from './RoutineCommandSummary';
+import { getRoutineCommandSummary } from '../../utils/routineCommandText';
 import { useMachine } from '../../contexts/MachineContext';
 import { formatExitConditionsSummary } from '../../utils/exitConditionFormatter';
+import { removeStep, swapWithNext } from '../../utils/stepOrder';
 import { transitionWarnings } from '../../utils/transitionWarnings';
 
 interface StepsTabProps {
@@ -45,30 +46,18 @@ export function StepsTab({ steps, onStepsChange, parameters, derivedParameters }
     const step = steps[index];
     const ok = await confirm({
       title: step?.description ? `Delete step ${index} — ${step.description}?` : `Delete step ${index}?`,
-      // Steps are addressed by position, so removing one renumbers everything after it.
       body:
         index < steps.length - 1
-          ? 'The steps after it move up, and any exit condition that jumps to a step by number will point somewhere else.'
-          : undefined,
+          ? 'The steps after it move up. An exit that jumps to this step will go to the one after it.'
+          : 'An exit that goes to this step will end the shot instead.',
       confirmLabel: 'Delete',
       destructive: true,
     });
-    if (ok) onStepsChange(steps.filter((_, i) => i !== index));
+    if (ok) onStepsChange(removeStep(steps, index));
   };
 
-  const handleMoveUp = (index: number) => {
-    if (index === 0) return;
-    const newSteps = [...steps];
-    [newSteps[index - 1], newSteps[index]] = [newSteps[index], newSteps[index - 1]];
-    onStepsChange(newSteps);
-  };
-
-  const handleMoveDown = (index: number) => {
-    if (index === steps.length - 1) return;
-    const newSteps = [...steps];
-    [newSteps[index], newSteps[index + 1]] = [newSteps[index + 1], newSteps[index]];
-    onStepsChange(newSteps);
-  };
+  const handleMoveUp = (index: number) => onStepsChange(swapWithNext(steps, index - 1));
+  const handleMoveDown = (index: number) => onStepsChange(swapWithNext(steps, index));
 
   return (
     <div style={{ padding: tokens.space.lg }}>

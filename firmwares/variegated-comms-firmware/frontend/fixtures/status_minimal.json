@@ -22,5 +22,19 @@
     "entries": [],
     "tasting_notes": null
   },
-  "sd_card_present": null
+  "sd_card_present": null,
+  "operation": {
+    "warnings": [],
+    "procedure": null,
+    "question": null,
+    "teaching": null,
+    "teach_count": 0,
+    "last_teach": null,
+    "hot_water": null,
+    "brew_heater_on": false,
+    "steam_heater_on": false,
+    "next_start": null,
+    "scale": null,
+    "shot_on_volume": false
+  }
 }

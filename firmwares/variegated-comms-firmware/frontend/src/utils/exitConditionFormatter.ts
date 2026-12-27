@@ -40,6 +40,9 @@ export function formatExitCondition(
       const [groupIdx, targetValue] = stateCondition.value;
       const value = formatParameterValue(targetValue);
       conditionText = `${groupName(groupIdx)} Input Volume > ${value} mL`;
+    } else if (stateCondition.type === 'InputVolumeAboveWithoutScale') {
+      const [groupIdx, targetValue] = stateCondition.value;
+      conditionText = `${groupName(groupIdx)} Input Volume > ${formatParameterValue(targetValue)} mL (only without a scale)`;
     } else if (stateCondition.type === 'Brewing') {
       conditionText = `${groupName(stateCondition.value)} is brewing`;
     } else if (stateCondition.type === 'NotBrewing') {

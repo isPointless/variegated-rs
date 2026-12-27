@@ -14,8 +14,8 @@ import { getWebSocketService } from '../services/websocket';
  * # The machine may refuse it
  *
  * The firmware's timezone database is trimmed at build time by `CHRONO_TZ_TIMEZONE_FILTER`,
- * so it does not contain every IANA zone — the shipped default carries little more than
- * `Europe/Stockholm`. A name it does not know is **refused and logged**, and the machine keeps
+ * so it does not contain every IANA zone — the shipped one carries the zones the
+ * machine's own panel offers (`PANEL_TIMEZONES`). A name it does not know is **refused and logged**, and the machine keeps
  * the zone it had: storing an unresolvable name would leave this UI displaying a zone the
  * scheduler is not actually using.
  *

@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { Badge, Button, EmptyState, tokens, useDialogs } from '@variegated-coffee/ui';
 import { RoutineCommand, RoutineParameter, DerivedParameter } from '../../schemas/schemas';
 import { RoutineCommandBuilder } from './RoutineCommandBuilder';
-import { getRoutineCommandSummary } from './RoutineCommandSummary';
+import { getRoutineCommandSummary } from '../../utils/routineCommandText';
 import { useMachine } from '../../contexts/MachineContext';
 
 interface FinallyTabProps {

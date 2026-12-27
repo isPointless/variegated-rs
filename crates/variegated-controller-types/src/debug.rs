@@ -323,7 +323,16 @@ use crate::Status;
 ///   `0x9C`: the running operation reaches the panels over an in-process watch, not a status
 ///   field, so there is no outbound desync risk and `UPLINK_SCHEMA_VERSION` stays at 3. Nothing is
 ///   stored, so no settings blob resets.
-pub const DEBUG_PROTOCOL_VERSION: u8 = 0x9D;
+/// - `0x9E` — running the machine from its own panel. [`crate::Status`] gained `operation`,
+///   [`crate::Configuration`] gained `operator`, `temporary_scale` and `scales_released`, and
+///   [`crate::MachineCommand`] gained `Operate`. New variants at the end of
+///   [`crate::BluetoothDriverKind`], [`crate::RefusalReason`], [`crate::StateCondition`] and
+///   [`crate::RoutineCommand`].
+///
+///   Mandatory in both directions, because `Status` changed length. No stored blob resets: the
+///   new settings have a key of their own, and stored routines and Bluetooth devices still
+///   decode. `UPLINK_SCHEMA_VERSION` goes to 4 with it.
+pub const DEBUG_PROTOCOL_VERSION: u8 = 0x9E;
 
 /// Maximum number of counters or indicators carried in one sample frame.
 ///

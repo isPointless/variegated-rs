@@ -712,19 +712,26 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
                 // `Vec` offsets internally.
                 self.transition_to(step as usize, status)
             }
-            RoutineStepExitType::Finished => {
-                self.currently_executing = false;
-                self.finished_executing = true;
-                self.current_step = None;
-                self.execution_start_time = None;
-                self.step_start_time = None;
-
-                vec![]
-            }
+            RoutineStepExitType::Finished => self.finish(),
         }
     }
 
+    fn finish(&mut self) -> Vec<MachineCommand> {
+        self.currently_executing = false;
+        self.finished_executing = true;
+        self.current_step = None;
+        self.execution_start_time = None;
+        self.step_start_time = None;
+        vec![]
+    }
+
     pub fn transition_to(&mut self, step: usize, status: &Status) -> Vec<MachineCommand> {
+        // "Next" on the last step, or a jump to a step that was deleted since. There is nothing
+        // to go to, so the shot ends. It used to panic here, with the pump on and the group open.
+        if step >= self.routine.steps.len() {
+            log_warn!("Step {} does not exist, ending the routine", step);
+            return self.finish();
+        }
         log_info!("Transitioning to step {}", step);
         self.current_step = Some(step);
         self.step_start_time = Some(Instant::now());
@@ -2327,5 +2334,19 @@ mod shot_plan_engine_tests {
             ensure_shot(&mut repository, RoutineIndex::Function(1)).await;
             assert!(repository.get_routine(RoutineIndex::Function(1)).await.is_some());
         });
+    }
+
+    #[test]
+    fn going_past_the_last_step_ends_the_routine() {
+        for then in [RoutineStepExitType::NextStep, RoutineStepExitType::JumpToStep(7)] {
+            let mut context = running(&ShotPlan::default_for(0));
+            let last = context.routine.steps.len() - 1;
+            context.transition_to(last, &status(0.0, None));
+            assert_eq!(context.current_step, Some(last));
+            context.routine.steps[last].exits =
+                vec![RoutineExit { condition: RoutineExitCondition::Always, then, description: None }];
+            assert!(context.step(&status(0.0, None), None).is_empty());
+            assert!(context.finished_executing);
+        }
     }
 }

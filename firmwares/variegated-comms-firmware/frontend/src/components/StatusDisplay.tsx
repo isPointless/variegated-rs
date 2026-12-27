@@ -10,7 +10,7 @@ import {
   tokens,
   useInteractive,
 } from '@variegated-coffee/ui';
-import { Status, RoutineSummaryStorage } from '../schemas/schemas';
+import { Status, RoutineSummaryStorage, Warning } from '../schemas/schemas';
 import { useMachine } from '../contexts/MachineContext';
 import { BoilerStatusCard } from './BoilerStatusCard';
 import { GroupStatusCard } from './GroupStatusCard';
@@ -23,25 +23,37 @@ interface StatusDisplayProps {
   routines: RoutineSummaryStorage;
 }
 
-type MachineMode = 'On' | 'Off' | 'PowerSaveStandby';
+/** What the machine's own display is warning about, with room for a full sentence. */
+const WARNINGS: Record<Warning['type'], string> = {
+  TankEmpty: 'The water tank is empty.',
+  FillTimeout: 'The steam boiler did not fill in time. Switch the machine off and on to try again.',
+  PumpStopped: 'The pump was told to run but did not turn.',
+  OverPressure: 'The pressure got too high, so the pump was stopped.',
+  NoPressure: 'The group stayed shut, because there was no water pressure behind it.',
+  NotFilled: 'The coffee boiler may not be full, so it does not heat. Run First start on the machine.',
+  ScaleLost: 'The scale disconnected during the shot. The shot goes on by volume.',
+  HeatDisabled: 'The heaters are disabled in the settings.',
+  LevelProbeBad: 'The level probe of the steam boiler kept reading wet while it was emptied.',
+};
+
+type MachineMode = 'On' | 'Off';
 
 const MODES: { value: MachineMode; label: string }[] = [
   { value: 'On', label: 'On' },
   { value: 'Off', label: 'Off' },
-  { value: 'PowerSaveStandby', label: 'Power save' },
 ];
 
 /**
- * One of three mutually exclusive machine modes.
+ * On or off.
  *
- * Rendered as a real radio group rather than three buttons. It was three `<button>`s, each
+ * Rendered as a real radio group rather than buttons. It was three `<button>`s, each
  * of which turned a different colour when it happened to be the active one -- green for
  * On, grey for Off, amber for Power save -- so the control had three selected appearances
  * and nothing that said "these are alternatives". Tab reached all three separately, and
  * nothing announced which was current.
  *
  * `role="radio"` gives it the semantics it always had, and one selected treatment means
- * the selected state is comparable across the three.
+ * the selected state is comparable across them.
  */
 function ModeSelector({
   mode,
@@ -200,6 +212,9 @@ const StatusDisplayComponent = ({ status, routines }: StatusDisplayProps) => {
 
       {error && <Alert role="danger">{error}</Alert>}
       {notice && <Alert role="ok">{notice}</Alert>}
+      {status.operation.warnings.map((warning) => (
+        <Alert key={warning.type} role="warn">{WARNINGS[warning.type]}</Alert>
+      ))}
 
       <div style={{ display: 'flex', gap: tokens.space.md, flexWrap: 'wrap' }}>
         <Tile>

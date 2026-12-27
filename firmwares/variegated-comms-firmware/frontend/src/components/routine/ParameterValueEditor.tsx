@@ -1,6 +1,6 @@
 import { Field, Select, tokens } from '@variegated-coffee/ui';
 import { ParameterValue, ParameterUnit, RoutineParameter, DerivedParameter } from '../../schemas/schemas';
-import { getParameterValueDisplay } from './RoutineCommandSummary';
+import { getParameterValueDisplay } from '../../utils/routineCommandText';
 import { NumberField } from '../NumberField';
 
 interface ParameterValueEditorProps {

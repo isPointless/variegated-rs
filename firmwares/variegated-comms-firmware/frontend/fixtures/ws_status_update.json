@@ -377,6 +377,51 @@
       ],
       "tasting_notes": "Blackcurrant, tomato, syrupy"
     },
-    "sd_card_present": true
+    "sd_card_present": true,
+    "operation": {
+      "warnings": [
+        "PumpStopped",
+        "LevelProbeBad"
+      ],
+      "procedure": {
+        "BackflushResting": {
+          "round": 3,
+          "rounds": 10,
+          "seconds_left": 5
+        }
+      },
+      "question": "FirstStart",
+      "teaching": {
+        "Button": 2
+      },
+      "teach_count": 7,
+      "last_teach": {
+        "target": "HotWater",
+        "saved": true,
+        "seconds": 27,
+        "millilitres": 38,
+        "grams": 300,
+        "step": 3,
+        "steps": 4
+      },
+      "hot_water": {
+        "elapsed_seconds": 12,
+        "target_seconds": 30
+      },
+      "brew_heater_on": false,
+      "steam_heater_on": true,
+      "next_start": {
+        "weekday": "Thu",
+        "hour": 6,
+        "minute": 45,
+        "beyond_a_day": true
+      },
+      "scale": {
+        "name": "LUNAR-A1B2C3",
+        "connected": false,
+        "saved": true
+      },
+      "shot_on_volume": true
+    }
   }
 }

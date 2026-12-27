@@ -536,7 +536,7 @@ export class WebSocketService {
   }
 
   // Convenience methods for common commands
-  setMode(mode: 'On' | 'Off' | 'PowerSaveStandby'): void {
+  setMode(mode: 'On' | 'Off'): void {
     this.sendMachineCommand({
       type: 'SetMachineMode',
       value: { type: mode }

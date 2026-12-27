@@ -5979,6 +5979,7 @@ dependencies = [
  "variegated-control-algorithm",
  "variegated-controller-types",
  "variegated-postcard-schema",
+ "variegated-shot-plan",
 ]
 
 [[package]]

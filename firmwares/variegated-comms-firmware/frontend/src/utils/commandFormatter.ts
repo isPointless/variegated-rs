@@ -1,4 +1,5 @@
 import { ScheduleAction, RoutineCommand } from '../schemas/schemas';
+import { volumeRampQuantity } from './routineCommandText';
 
 /**
  * Format a routine command for display (used in routine steps)
@@ -104,6 +105,23 @@ export function formatCommand(
   }
   if (command.type === 'InferGroupOutputFlowRateIntegral') {
     return `Infer ${groupName(command.value[0])} output flow rate integral`;
+  }
+
+  // Limits, and the ramp over water
+  if (command.type === 'SetGroupPressureLimit') {
+    return `Limit ${groupName(command.value[0])} pressure`;
+  }
+  if (command.type === 'SetGroupFlowRateLimit') {
+    return `Limit ${groupName(command.value[0])} flow rate`;
+  }
+  if (command.type === 'SetGroupOutputFlowRateLimit') {
+    return `Limit ${groupName(command.value[0])} output flow rate`;
+  }
+  if (command.type === 'ClearGroupLimit') {
+    return `Remove the limit on ${groupName(command.value)}`;
+  }
+  if (command.type === 'RampGroupTargetOverVolume') {
+    return `Move ${groupName(command.value[0])} ${volumeRampQuantity(command.value[1]).name} over water`;
   }
 
   // All RoutineCommand variants are handled above

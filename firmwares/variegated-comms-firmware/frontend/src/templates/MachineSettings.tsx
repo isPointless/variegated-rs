@@ -2,6 +2,7 @@ import { tokens, tokensFor, type Theme } from '@variegated-coffee/ui';
 import { ShotUploadPanel } from '../components/ShotUploadPanel';
 import { BluetoothPanel } from '../components/BluetoothPanel';
 import { ShotLogPanel } from '../components/ShotLogPanel';
+import { OperatorPanel } from '../components/OperatorPanel';
 import { TimezonePanel } from '../components/TimezonePanel';
 import { ScheduleBuilder } from '../components/ScheduleBuilder';
 import { RoutineBuilder } from '../components/routine/RoutineBuilder';
@@ -60,6 +61,13 @@ export function MachineSettings({
 
   return (
     <>
+      {/* Absent on a machine without these settings. */}
+      {configuration?.operator && (
+        <section style={panelStyle}>
+          <OperatorPanel settings={configuration.operator} scale={status.operation.scale} />
+        </section>
+      )}
+
       <section style={panelStyle}>
         <ShotUploadPanel shotUpload={configuration?.shot_upload} />
       </section>

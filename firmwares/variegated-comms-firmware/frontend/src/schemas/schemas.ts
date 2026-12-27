@@ -173,6 +173,12 @@ export const GroupBrewLimitModeSchema = enumType('GroupBrewLimitMode', {
   MaxOutputFlowRate: unitVariant('MaxOutputFlowRate')
 });
 
+export const HeatWithoutTankSchema = enumType('HeatWithoutTank', {
+  Off: unitVariant('Off'),
+  Hot: unitVariant('Hot'),
+  On: unitVariant('On')
+});
+
 export const HeatingElementContentionStrategySchema = enumType('HeatingElementContentionStrategy', {
   BrewPriority: unitVariant('BrewPriority'),
   SteamPriority: unitVariant('SteamPriority'),
@@ -180,6 +186,11 @@ export const HeatingElementContentionStrategySchema = enumType('HeatingElementCo
 });
 
 export const HexadecimalDutyCycleSchema = newtypeStruct('HexadecimalDutyCycle', u8());
+
+export const HotWaterStatusSchema = struct({
+  elapsed_seconds: u8(),
+  target_seconds: u8()
+});
 
 export const ImprovStateSchema = enumType('ImprovState', {
   Stopped: unitVariant('Stopped'),
@@ -213,6 +224,26 @@ export const MachineModeSchema = enumType('MachineMode', {
   On: unitVariant('On'),
   Off: unitVariant('Off'),
   PowerSaveStandby: unitVariant('PowerSaveStandby')
+});
+
+export const ManualTimeSchema = struct({
+  weekday: string(),
+  hour: u8(),
+  minute: u8()
+});
+
+export const NextStartSchema = struct({
+  weekday: string(),
+  hour: u8(),
+  minute: u8(),
+  beyond_a_day: bool()
+});
+
+export const PanelLightSchema = enumType('PanelLight', {
+  Off: unitVariant('Off'),
+  Dimmed: unitVariant('Dimmed'),
+  Breathing: unitVariant('Breathing'),
+  On: unitVariant('On')
 });
 
 export const ParameterUnitSchema = enumType('ParameterUnit', {
@@ -261,6 +292,41 @@ export const PidParameterTargetSchema = enumType('PidParameterTarget', {
   GroupPressure: newtypeVariant('GroupPressure', u8())
 });
 
+export const ProcedureSchema = enumType('Procedure', {
+  Drain: unitVariant('Drain'),
+  Backflush: unitVariant('Backflush'),
+  FirstStart: unitVariant('FirstStart')
+});
+
+export const ProcedureStatusSchema = enumType('ProcedureStatus', {
+  DrainCountdown: structVariant('DrainCountdown', {
+    seconds: u8()
+  }),
+  Draining: structVariant('Draining', {
+    seconds_left: u8()
+  }),
+  DrainRefused: unitVariant('DrainRefused'),
+  BackflushPumping: structVariant('BackflushPumping', {
+    round: u8(),
+    rounds: u8()
+  }),
+  BackflushResting: structVariant('BackflushResting', {
+    round: u8(),
+    rounds: u8(),
+    seconds_left: u8()
+  }),
+  BackflushNoPressure: unitVariant('BackflushNoPressure'),
+  BackflushDone: unitVariant('BackflushDone'),
+  OpenBleedScrew: unitVariant('OpenBleedScrew'),
+  FillingCoffee: structVariant('FillingCoffee', {
+    paused: bool()
+  }),
+  ShutBleedScrew: unitVariant('ShutBleedScrew'),
+  CheckingFull: unitVariant('CheckingFull'),
+  CoffeeNotFull: unitVariant('CoffeeNotFull'),
+  CoffeeTooHot: unitVariant('CoffeeTooHot')
+});
+
 export const RoutineDeleteErrorSchema = enumType('RoutineDeleteError', {
   NotFound: unitVariant('NotFound'),
   Immutable: unitVariant('Immutable'),
@@ -297,6 +363,12 @@ export const RoutineWriteErrorSchema = enumType('RoutineWriteError', {
 
 export const ScaleSelectorSchema = enumType('ScaleSelector', {
   GroupScale: newtypeVariant('GroupScale', u8())
+});
+
+export const ScaleStatusSchema = struct({
+  name: string(),
+  connected: bool(),
+  saved: bool()
 });
 
 export const ScaleTimerCommandSchema = enumType('ScaleTimerCommand', {
@@ -403,6 +475,12 @@ export const ShotUploadViewSchema = struct({
   device_key_set: bool()
 });
 
+export const StartupQuestionSchema = enumType('StartupQuestion', {
+  Timezone: unitVariant('Timezone'),
+  Clock: unitVariant('Clock'),
+  FirstStart: unitVariant('FirstStart')
+});
+
 export const SteamWandConfigurationSchema = struct({
   temperature_target: option(f32()),
   openness: option(u8()),
@@ -421,8 +499,25 @@ export const TankStatusSchema = struct({
   water_level: option(u8())
 });
 
+export const TeachTargetSchema = enumType('TeachTarget', {
+  Button: newtypeVariant('Button', u8()),
+  HotWater: unitVariant('HotWater')
+});
+
 export const TimezoneSettingSchema = struct({
   name: string()
+});
+
+export const WarningSchema = enumType('Warning', {
+  TankEmpty: unitVariant('TankEmpty'),
+  FillTimeout: unitVariant('FillTimeout'),
+  PumpStopped: unitVariant('PumpStopped'),
+  OverPressure: unitVariant('OverPressure'),
+  NoPressure: unitVariant('NoPressure'),
+  NotFilled: unitVariant('NotFilled'),
+  ScaleLost: unitVariant('ScaleLost'),
+  HeatDisabled: unitVariant('HeatDisabled'),
+  LevelProbeBad: unitVariant('LevelProbeBad')
 });
 
 export const WaterTapStatusSchema = struct({
@@ -546,6 +641,28 @@ export const GroupDefinitionSchema = struct({
   sensors: seq(SensorCapabilitySchema),
   actuators: seq(ActuatorCapabilitySchema),
   control_modes: seq(ControlModeCapabilitySchema)
+});
+
+export const OperatorSettingSchema = enumType('OperatorSetting', {
+  BoilerGuard: newtypeVariant('BoilerGuard', bool()),
+  HeatWithoutTank: newtypeVariant('HeatWithoutTank', HeatWithoutTankSchema),
+  HeatDisabled: newtypeVariant('HeatDisabled', bool()),
+  FillWhileDispensing: newtypeVariant('FillWhileDispensing', bool()),
+  LightWhenOff: newtypeVariant('LightWhenOff', PanelLightSchema),
+  LightWhenHeating: newtypeVariant('LightWhenHeating', PanelLightSchema),
+  LightWhenHot: newtypeVariant('LightWhenHot', PanelLightSchema),
+  HotWaterSeconds: newtypeVariant('HotWaterSeconds', u8())
+});
+
+export const OperatorSettingsSchema = struct({
+  boiler_guard: bool(),
+  heat_without_tank: HeatWithoutTankSchema,
+  heat_disabled: bool(),
+  fill_while_dispensing: bool(),
+  light_when_off: PanelLightSchema,
+  light_when_heating: PanelLightSchema,
+  light_when_hot: PanelLightSchema,
+  hot_water_seconds: u8()
 });
 
 export const OutputSchema = enumType('Output', {
@@ -674,7 +791,8 @@ export const StateConditionSchema = enumType('StateCondition', {
   GroupExtractionRateBelow: tupleVariant('GroupExtractionRateBelow', u8(), ParameterValueSchema),
   ExtractedSolidsAbove: tupleVariant('ExtractedSolidsAbove', u8(), ParameterValueSchema),
   ExtractedSolidsBelow: tupleVariant('ExtractedSolidsBelow', u8(), ParameterValueSchema),
-  ShotStateReached: tupleVariant('ShotStateReached', u8(), ShotStateSchema)
+  ShotStateReached: tupleVariant('ShotStateReached', u8(), ShotStateSchema),
+  InputVolumeAboveWithoutScale: tupleVariant('InputVolumeAboveWithoutScale', u8(), ParameterValueSchema)
 });
 
 export const SteamWandDefinitionSchema = struct({
@@ -693,6 +811,16 @@ export const TankConfigurationSchema = struct({
 export const TankDefinitionSchema = struct({
   name: string(),
   sensors: seq(SensorCapabilitySchema)
+});
+
+export const TeachResultSchema = struct({
+  target: TeachTargetSchema,
+  saved: bool(),
+  seconds: u16(),
+  millilitres: option(u16()),
+  grams: option(u16()),
+  step: u8(),
+  steps: u8()
 });
 
 export const TransitionOriginSchema = enumType('TransitionOrigin', {
@@ -768,6 +896,39 @@ export const MachineDefinitionSchema = struct({
   function_routines: map(u32(), string())
 });
 
+export const OperationSchema = enumType('Operation', {
+  Set: newtypeVariant('Set', OperatorSettingSchema),
+  StartProcedure: newtypeVariant('StartProcedure', ProcedureSchema),
+  AdvanceProcedure: unitVariant('AdvanceProcedure'),
+  StepProcedureBack: unitVariant('StepProcedureBack'),
+  StopProcedure: unitVariant('StopProcedure'),
+  DeclineFirstStart: unitVariant('DeclineFirstStart'),
+  SkipQuestion: unitVariant('SkipQuestion'),
+  SetClock: newtypeVariant('SetClock', ManualTimeSchema),
+  Teach: newtypeVariant('Teach', TeachTargetSchema),
+  RunWithoutScale: newtypeVariant('RunWithoutScale', RoutineIndexSchema),
+  ButtonPressed: unitVariant('ButtonPressed'),
+  SaveScale: unitVariant('SaveScale'),
+  ForgetScale: unitVariant('ForgetScale'),
+  ResetToDefaults: unitVariant('ResetToDefaults'),
+  ScheduledOff: unitVariant('ScheduledOff')
+});
+
+export const OperationStatusSchema = struct({
+  warnings: seq(WarningSchema),
+  procedure: option(ProcedureStatusSchema),
+  question: option(StartupQuestionSchema),
+  teaching: option(TeachTargetSchema),
+  teach_count: u8(),
+  last_teach: option(TeachResultSchema),
+  hot_water: option(HotWaterStatusSchema),
+  brew_heater_on: bool(),
+  steam_heater_on: bool(),
+  next_start: option(NextStartSchema),
+  scale: option(ScaleStatusSchema),
+  shot_on_volume: bool()
+});
+
 export const PeripheralStatusSchema = struct({
   peripherals: map(u16(), PeripheralInfoSchema)
 });
@@ -806,7 +967,8 @@ export const RoutineCommandSchema = enumType('RoutineCommand', {
   SetGroupPressureLimit: tupleVariant('SetGroupPressureLimit', u8(), ParameterValueSchema),
   SetGroupFlowRateLimit: tupleVariant('SetGroupFlowRateLimit', u8(), ParameterValueSchema),
   SetGroupOutputFlowRateLimit: tupleVariant('SetGroupOutputFlowRateLimit', u8(), ParameterValueSchema),
-  ClearGroupLimit: newtypeVariant('ClearGroupLimit', u8())
+  ClearGroupLimit: newtypeVariant('ClearGroupLimit', u8()),
+  RampGroupTargetOverVolume: tupleVariant('RampGroupTargetOverVolume', u8(), GroupBrewControlModeSchema, ParameterValueSchema, ParameterValueSchema, ParameterValueSchema)
 });
 
 export const RoutineExitConditionSchema = enumType('RoutineExitCondition', {
@@ -926,7 +1088,10 @@ export const ConfigurationSchema = struct({
   schedules: seq(ScheduleItemSchema),
   bluetooth_peripherals: seq(BluetoothPeripheralAssociationSchema),
   shot_upload: ShotUploadViewSchema,
-  timezone: TimezoneSettingSchema
+  timezone: TimezoneSettingSchema,
+  operator: option(OperatorSettingsSchema),
+  temporary_scale: option(BluetoothPeripheralAssociationSchema),
+  scales_released: bool()
 });
 
 export const RoutineStepSchema = struct({
@@ -959,7 +1124,8 @@ export const StatusSchema = struct({
   current_local_time: option(string()),
   bluetooth: BluetoothScanStatusSchema,
   pending_shot_annotations: ShotAnnotationsSchema,
-  sd_card_present: option(bool())
+  sd_card_present: option(bool()),
+  operation: OperationStatusSchema
 });
 
 export const QueryOkSchema = enumType('QueryOk', {
@@ -1047,7 +1213,8 @@ export const MachineCommandSchema = enumType('MachineCommand', {
   SetAllowContinueOnEmptyTank: newtypeVariant('SetAllowContinueOnEmptyTank', bool()),
   SetTankConfiguration: tupleVariant('SetTankConfiguration', u8(), TankConfigurationSchema),
   SetServiceAction: newtypeVariant('SetServiceAction', option(ServiceActionSchema)),
-  TakeOverRoutine: unitVariant('TakeOverRoutine')
+  TakeOverRoutine: unitVariant('TakeOverRoutine'),
+  Operate: newtypeVariant('Operate', OperationSchema)
 });
 
 export const QueryOutcomeSchema = enumType('QueryOutcome', {
@@ -1130,14 +1297,23 @@ export type GroupBrewLimitMode = InferType<typeof GroupBrewLimitModeSchema>;
 export type GroupConfiguration = InferType<typeof GroupConfigurationSchema>;
 export type GroupDefinition = InferType<typeof GroupDefinitionSchema>;
 export type GroupStatus = InferType<typeof GroupStatusSchema>;
+export type HeatWithoutTank = InferType<typeof HeatWithoutTankSchema>;
 export type HeatingElementContentionStrategy = InferType<typeof HeatingElementContentionStrategySchema>;
 export type HexadecimalDutyCycle = InferType<typeof HexadecimalDutyCycleSchema>;
+export type HotWaterStatus = InferType<typeof HotWaterStatusSchema>;
 export type ImprovState = InferType<typeof ImprovStateSchema>;
 export type KalmanParameters = InferType<typeof KalmanParametersSchema>;
 export type Limits = InferType<typeof LimitsSchema>;
 export type MachineConfiguration = InferType<typeof MachineConfigurationSchema>;
 export type MachineMode = InferType<typeof MachineModeSchema>;
+export type ManualTime = InferType<typeof ManualTimeSchema>;
+export type NextStart = InferType<typeof NextStartSchema>;
+export type Operation = InferType<typeof OperationSchema>;
+export type OperationStatus = InferType<typeof OperationStatusSchema>;
+export type OperatorSetting = InferType<typeof OperatorSettingSchema>;
+export type OperatorSettings = InferType<typeof OperatorSettingsSchema>;
 export type Output = InferType<typeof OutputSchema>;
+export type PanelLight = InferType<typeof PanelLightSchema>;
 export type ParameterUnit = InferType<typeof ParameterUnitSchema>;
 export type ParameterValue = InferType<typeof ParameterValueSchema>;
 export type PeripheralDefinition = InferType<typeof PeripheralDefinitionSchema>;
@@ -1149,6 +1325,8 @@ export type PidParameterTarget = InferType<typeof PidParameterTargetSchema>;
 export type PidParameters = InferType<typeof PidParametersSchema>;
 export type PidTerm = InferType<typeof PidTermSchema>;
 export type PreviousBrewInfo = InferType<typeof PreviousBrewInfoSchema>;
+export type Procedure = InferType<typeof ProcedureSchema>;
+export type ProcedureStatus = InferType<typeof ProcedureStatusSchema>;
 export type PumpConfiguration = InferType<typeof PumpConfigurationSchema>;
 export type PumpOutput = InferType<typeof PumpOutputSchema>;
 export type QueryError = InferType<typeof QueryErrorSchema>;
@@ -1167,6 +1345,7 @@ export type RoutineSummary = InferType<typeof RoutineSummarySchema>;
 export type RoutineType = InferType<typeof RoutineTypeSchema>;
 export type RoutineWriteError = InferType<typeof RoutineWriteErrorSchema>;
 export type ScaleSelector = InferType<typeof ScaleSelectorSchema>;
+export type ScaleStatus = InferType<typeof ScaleStatusSchema>;
 export type ScaleTimerCommand = InferType<typeof ScaleTimerCommandSchema>;
 export type ScheduleAction = InferType<typeof ScheduleActionSchema>;
 export type ScheduleItem = InferType<typeof ScheduleItemSchema>;
@@ -1189,6 +1368,7 @@ export type ShotUploadKeyUpdate = InferType<typeof ShotUploadKeyUpdateSchema>;
 export type ShotUploadSettings = InferType<typeof ShotUploadSettingsSchema>;
 export type ShotUploadTokenUpdate = InferType<typeof ShotUploadTokenUpdateSchema>;
 export type ShotUploadView = InferType<typeof ShotUploadViewSchema>;
+export type StartupQuestion = InferType<typeof StartupQuestionSchema>;
 export type StateCondition = InferType<typeof StateConditionSchema>;
 export type SteamWandConfiguration = InferType<typeof SteamWandConfigurationSchema>;
 export type SteamWandDefinition = InferType<typeof SteamWandDefinitionSchema>;
@@ -1196,8 +1376,11 @@ export type SteamWandStatus = InferType<typeof SteamWandStatusSchema>;
 export type TankConfiguration = InferType<typeof TankConfigurationSchema>;
 export type TankDefinition = InferType<typeof TankDefinitionSchema>;
 export type TankStatus = InferType<typeof TankStatusSchema>;
+export type TeachResult = InferType<typeof TeachResultSchema>;
+export type TeachTarget = InferType<typeof TeachTargetSchema>;
 export type TimezoneSetting = InferType<typeof TimezoneSettingSchema>;
 export type TransitionOrigin = InferType<typeof TransitionOriginSchema>;
+export type Warning = InferType<typeof WarningSchema>;
 export type WaterDispersalPumpStrategy = InferType<typeof WaterDispersalPumpStrategySchema>;
 export type WaterTapConfiguration = InferType<typeof WaterTapConfigurationSchema>;
 export type WaterTapDefinition = InferType<typeof WaterTapDefinitionSchema>;

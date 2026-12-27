@@ -3,7 +3,7 @@ import { Badge, Button, Dialog, EmptyState, Field, TextInput, tokens } from '@va
 import { RoutineStep, RoutineCommand, RoutineExit, RoutineParameter, DerivedParameter } from '../../schemas/schemas';
 import { RoutineCommandBuilder } from './RoutineCommandBuilder';
 import { ExitConditionEditor } from './ExitConditionEditor';
-import { getRoutineCommandSummary } from './RoutineCommandSummary';
+import { getRoutineCommandSummary } from '../../utils/routineCommandText';
 import { useMachine } from '../../contexts/MachineContext';
 
 interface StepEditorProps {

@@ -194,7 +194,10 @@ const RoutineExecutionCardComponent = ({ execution: executionProp, routines, sta
       } else if (exit.condition.type === 'StateConditionMet') {
         const stateCondition = exit.condition.value;
 
-        if (stateCondition.type === 'InputVolumeAboveRelativeToStart') {
+        if (
+          stateCondition.type === 'InputVolumeAboveRelativeToStart' ||
+          stateCondition.type === 'InputVolumeAboveWithoutScale'
+        ) {
           const [groupIdx, targetValue] = stateCondition.value;
           const value = targetValue.type === 'Static' ? targetValue.value : 0;
           const groupKey = Array.from(status.group_statuses.keys())[groupIdx];
