@@ -2249,7 +2249,7 @@ mod shot_plan_engine_tests {
 
     use super::*;
     use variegated_controller_types::{BrewStatus, GroupStatus};
-    use variegated_shot_plan::{PlanStep, ShotPlan, Target, Until};
+    use variegated_shot_plan::{Over, PlanStep, Ramp, ShotPlan, Target, Until};
 
     fn status(millilitres: f32, grams: Option<f32>) -> Status {
         let mut status = Status::new();
@@ -2280,7 +2280,7 @@ mod shot_plan_engine_tests {
     }
 
     fn step(value: u16) -> PlanStep {
-        PlanStep { target: Target::Pressure, value, end: None, limit: None, until: Until::default() }
+        PlanStep { target: Target::Pressure, value, ramp: None, limit: None, until: Until::default() }
     }
 
     fn weight_shot(millilitres: Option<u16>) -> ShotPlan {
@@ -2300,8 +2300,7 @@ mod shot_plan_engine_tests {
     fn a_ramp_over_volume_follows_the_water() {
         let mut plan = ShotPlan::default_for(0);
         plan.steps[0] = PlanStep {
-            end: Some(60),
-            until: Until { millilitres: Some(20), ..Until::default() },
+            ramp: Some(Ramp { to: 60, over: Over::Millilitres(20) }),
             ..step(90)
         };
         let mut context = running(&plan);
@@ -2321,8 +2320,7 @@ mod shot_plan_engine_tests {
         plan.stop = Until::default();
         plan.steps[0] = PlanStep { until: Until { seconds: Some(8), ..Until::default() }, ..step(30) };
         let _ = plan.steps.push(PlanStep {
-            end: Some(40),
-            until: Until { millilitres: Some(40), ..Until::default() },
+            ramp: Some(Ramp { to: 40, over: Over::Millilitres(40) }),
             ..step(90)
         });
         let _ = plan.steps.push(step(20));
@@ -2334,6 +2332,22 @@ mod shot_plan_engine_tests {
         assert_eq!(context.current_step, Some(1));
         context.step(&status(55.5, None), None);
         assert_eq!(context.current_step, Some(2));
+    }
+
+    #[test]
+    fn a_ramp_with_an_end_of_its_own_holds_until_then() {
+        let mut plan = ShotPlan::default_for(0);
+        plan.steps[0] = PlanStep {
+            ramp: Some(Ramp { to: 40, over: Over::Millilitres(10) }),
+            until: Until { millilitres: Some(30), ..Until::default() },
+            ..step(90)
+        };
+        let _ = plan.steps.push(step(20));
+        let mut context = running(&plan);
+        assert_eq!(pressure_of(&context.step(&status(25.0, None), None)), 4.0);
+        assert_eq!(context.current_step, Some(0));
+        context.step(&status(30.5, None), None);
+        assert_eq!(context.current_step, Some(1));
     }
 
     #[test]

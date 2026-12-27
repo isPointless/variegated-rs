@@ -125,7 +125,7 @@ fn is_stop(exit: &RoutineExit, index: usize, end: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PlanStep, ShotPlan, Target};
+    use crate::{Over, PlanStep, Ramp, ShotPlan, Target};
     use alloc::string::ToString;
     use alloc::vec;
     use variegated_controller_types::{RoutineParameter, RoutineStep};
@@ -242,11 +242,11 @@ mod tests {
         let timed = PlanStep {
             target: Target::Pressure,
             value: 30,
-            end: None,
+            ramp: None,
             limit: None,
             until: Until { seconds: Some(5), millilitres: Some(10), grams: None },
         };
-        let program = PlanStep { end: Some(60), ..timed };
+        let program = PlanStep { ramp: Some(Ramp { to: 60, over: Over::Seconds(5) }), ..timed };
         let old = Until { seconds: Some(40), millilitres: Some(80), grams: Some(36) };
         for last in [timed, program] {
             let mut plan = ShotPlan { stop: old, steps: Default::default() };
@@ -261,8 +261,8 @@ mod tests {
             assert_eq!(taught.stop, TAUGHT);
             assert_eq!(taught.steps[0], timed);
             // The last step no longer ends by itself, or the shot would never get to its new stop.
-            // A program keeps the time it ramps over.
-            assert_eq!(taught.steps[1].until.seconds, last.end.and(Some(5)));
+            // A program keeps what it ramps over.
+            assert_eq!(taught.steps[1], PlanStep { until: Until::default(), ..last });
         }
     }
 

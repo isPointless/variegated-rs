@@ -24,7 +24,7 @@ use variegated_controller_types::{
     ImprovState, InputCommand, MachineCommand, MachineMode, Operation, Procedure, ProcedureStatus,
     RefusalReason, RoutineIndex, StartupQuestion, Status, TeachTarget,
 };
-use variegated_shot_plan::{button_shot_name, Edit, Editor, Field, Outcome, ShotPlan};
+use variegated_shot_plan::{Edit, Editor, Field, Outcome};
 
 use super::front::{
     hot_water_stop, stepped_zone, zone_position, zone_setting, ButtonShot, ClockEdit, Front,
@@ -366,16 +366,11 @@ impl PanelHost {
     /// Hand over what [`Self::wanted_plan`] asked for: `None` for an empty button.
     pub fn provide_plan(&mut self, routine: Option<&Routine>, now_ms: u64) {
         let Some(slot) = self.controls.plan_wanted.take() else { return };
-        let default = ShotPlan::default_for(slot as usize);
-        let plan = match routine {
-            None => default.clone(),
-            Some(routine) => match ShotPlan::from_routine(routine) {
-                Some(plan) => plan,
-                // Editing what can't be shown completely would damage it.
-                None => return self.set_notice(RefusalReason::MadeOnWeb, now_ms),
-            },
+        let Some(editor) = Editor::open(routine, slot as usize) else {
+            // Editing what can't be shown completely would damage it.
+            return self.set_notice(RefusalReason::MadeOnWeb, now_ms);
         };
-        self.controls.editor = Some((slot, Editor::new(plan, default)));
+        self.controls.editor = Some((slot, editor));
         self.show_plan(now_ms);
     }
 
@@ -402,7 +397,7 @@ impl PanelHost {
                 self.set_front(Front::Teach, now_ms);
             }
             Outcome::Save => {
-                let routine = editor.plan().to_routine(&button_shot_name(slot as usize));
+                let routine = editor.routine();
                 self.leave_front();
                 self.controls.plan_to_save = Some((slot, routine));
                 self.show(Message::Saved, now_ms);
@@ -753,7 +748,7 @@ impl PanelHost {
             .controls
             .editor
             .as_ref()
-            .is_none_or(|(_, editor)| !matches!(editor.field(), Field::Target | Field::Kind));
+            .is_none_or(|(_, editor)| !matches!(editor.field(), Field::Target | Field::OverWhat | Field::Kind));
         if steps_a_number {
             self.controls.repeat = Some(Repeat { by, since: now_ms, next: now_ms });
         }

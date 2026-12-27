@@ -11,7 +11,7 @@ use variegated_controller_types::{
     ProcedureStatus, PumpOutput, RoutineExecutionStatus, RoutineIndex, ScaleStatus, StartupQuestion,
     Status, TeachResult, TeachTarget, Warning, WaterTapStatus,
 };
-use variegated_shot_plan::{Editor, ShotPlan, Until};
+use variegated_shot_plan::{Editor, Until};
 
 use super::fixtures::{full_context, shapes};
 use crate::lcd::{refusal_text, warning_text, Lcd, LcdRows, ShotOutline};
@@ -287,8 +287,7 @@ fn questions_at_power_up() {
 
 #[test]
 fn a_shot_plan_with_its_value_blinking() {
-    let plan = ShotPlan::default_for(1);
-    let rows = PlanRows::of(&Editor::new(plan.clone(), plan));
+    let rows = PlanRows::of(&Editor::open(None, 1).unwrap());
     let (_, start, end) = rows.blinking.expect("something blinks");
     let front = Front::Plan { slot: 1, rows };
     let panel = PanelSnapshot { front, ..Default::default() };
