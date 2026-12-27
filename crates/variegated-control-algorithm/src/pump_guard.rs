@@ -89,6 +89,12 @@ pub struct Rules {
     /// Whether this machine has a pump tacho at all. Without one the group could never open and
     /// every pump would look stalled, so both rules that need it are off.
     pub has_tacho: bool,
+    /// A cold coffee boiler is being filled, so the group need not wait for pressure.
+    ///
+    /// An empty boiler cannot build any: its air has to leave through the group first. And water
+    /// this cold does not turn to steam when the group opens, which is what the wait is for. The
+    /// pump must still turn.
+    pub cold_fill: bool,
 }
 
 /// Why the pump was stopped. Latched until whatever asked for it lets go.
@@ -163,7 +169,7 @@ impl PumpGuard {
 
         let guarded = rules.guard_group && rules.has_tacho;
         let mut out = if guarded || matches!(self.group, Group::Closing { .. }) {
-            self.step_group(now, wanted, readings)
+            self.step_group(now, wanted, readings, rules.cold_fill)
         } else {
             // Kept in step so that switching the guard on mid-shot finds the group open.
             self.group = match (wanted.group, self.group) {
@@ -197,7 +203,7 @@ impl PumpGuard {
         out
     }
 
-    fn step_group(&mut self, now: u64, wanted: Outputs, readings: Readings) -> Outputs {
+    fn step_group(&mut self, now: u64, wanted: Outputs, readings: Readings, cold_fill: bool) -> Outputs {
         // A pump that is still running down feeds nothing new until the group is shut.
         if let Group::Closing { since } = self.group {
             if now.saturating_sub(since) < CLOSE_DELAY_MS {
@@ -224,7 +230,8 @@ impl PumpGuard {
         let turning = rpm >= MIN_RPM;
 
         if let Group::Waiting { since } = self.group {
-            if pressure >= HIGH_PRESSURE_BAR || (turning && pressure >= LOW_PRESSURE_BAR) {
+            let enough = cold_fill || pressure >= LOW_PRESSURE_BAR;
+            if pressure >= HIGH_PRESSURE_BAR || (turning && enough) {
                 self.group = Group::Open { since: now, proven: turning, slow_since: None };
             } else if now.saturating_sub(since) >= OPEN_TIMEOUT_MS {
                 self.fault = Some(if turning { Fault::NoPressure } else { Fault::PumpStopped });
@@ -283,8 +290,9 @@ impl PumpGuard {
 mod tests {
     use super::*;
 
-    const ON: Rules = Rules { guard_group: true, has_tacho: true };
-    const OFF: Rules = Rules { guard_group: false, has_tacho: true };
+    const ON: Rules = Rules { guard_group: true, has_tacho: true, cold_fill: false };
+    const OFF: Rules = Rules { guard_group: false, has_tacho: true, cold_fill: false };
+    const COLD_FILL: Rules = Rules { guard_group: true, has_tacho: true, cold_fill: true };
     const SHOT: Outputs = Outputs { pump: 100, group: true, water: false, fill: false };
 
     fn read(rpm: f32, pressure: f32) -> Readings {
@@ -312,6 +320,19 @@ mod tests {
         assert!(!run(&mut guard, 0, 500, SHOT, read(600.0, 0.5), ON).group);
         assert!(!run(&mut guard, 600, 700, SHOT, read(200.0, 1.2), ON).group);
         assert!(run(&mut guard, 800, 800, SHOT, read(600.0, 1.0), ON).group);
+    }
+
+    #[test]
+    fn an_empty_cold_boiler_can_be_filled_without_pressure() {
+        let mut guard = PumpGuard::new();
+        // The pump still comes first ...
+        assert!(!run(&mut guard, 0, 500, SHOT, read(200.0, 0.0), COLD_FILL).group);
+        // ... and then the air may leave, for as long as it takes.
+        assert!(run(&mut guard, 600, 60_000, SHOT, read(800.0, 0.0), COLD_FILL).group);
+        assert_eq!(guard.fault(), None);
+        // A pump that stops still shuts the group.
+        run(&mut guard, 60_100, 60_400, SHOT, read(0.0, 0.0), COLD_FILL);
+        assert_eq!(guard.fault(), Some(Fault::PumpStopped));
     }
 
     #[test]
@@ -393,7 +414,7 @@ mod tests {
         assert_eq!(guard.step(0, SHOT, read(0.0, 0.0), OFF), SHOT);
         assert_eq!(guard.step(100, Outputs::default(), read(500.0, 0.0), OFF), Outputs::default());
         // No tacho fitted: the setting cannot lock the group for good.
-        let no_tacho = Rules { guard_group: true, has_tacho: false };
+        let no_tacho = Rules { guard_group: true, has_tacho: false, cold_fill: false };
         assert!(run(&mut guard, 200, 9_000, SHOT, read(0.0, 0.0), no_tacho).group);
         assert_eq!(guard.fault(), None);
     }

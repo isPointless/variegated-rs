@@ -26,7 +26,8 @@ const BACKFLUSH_IGNORE_MS: u64 = 1_000;
 
 /// Half speed.
 const FILL_PUMP: u8 = 128;
-const COFFEE_FILL_MS: u64 = 300_000;
+/// Longest the coffee boiler is filled in one go.
+pub const COFFEE_FILL_MS: u64 = 300_000;
 /// Pressure while filling means that the bleed screw is still shut.
 const SCREW_SHUT_BAR: f32 = 2.0;
 const FULL_CHECK_BAR: f32 = 1.0;

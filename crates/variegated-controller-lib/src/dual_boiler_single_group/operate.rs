@@ -8,16 +8,18 @@ use super::*;
 use crate::operation::auto_scale::{AutoScaleAction, AutoScaleInputs, SCAN_MS};
 use crate::operation::clock;
 use crate::operation::operator::{Orders, Situation};
+use crate::operation::startup::FILLED_ABOVE_C;
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use variegated_controller_types::{
-    LearnedVolume, Operation, OperationStatus, OperatorRecord, OperatorSettings,
+    GroupBrewControlState, LearnedVolume, Operation, OperationStatus, OperatorRecord, OperatorSettings,
     PeripheralId, Procedure, Routine, ScaleStatus, SensorCapability,
     StartupQuestion, TeachResult, TeachTarget, MAX_HOT_WATER_SECONDS,
 };
 use crate::command::shot::RefusalReason;
-use crate::routine_prerequisites::has_volume_backup;
+use crate::output_flow::{on_input_flow, uses_output_flow};
+use crate::routine_prerequisites::{has_volume_backup, steers_on_output_flow};
 use variegated_hal::gpio::coordinated_dual_heating_element::HeaterLine;
 use variegated_hal::Supervision;
 use variegated_shot_plan::{button_shot_name, ShotPlan, Until};
@@ -144,11 +146,25 @@ impl<
             scale_silent_ms: Some(
                 (now as u32).wrapping_sub(self.wiring.last_weight.load(Ordering::Relaxed)) as u64,
             ),
-            shot_uses_weight: self
-                .current_routine
-                .as_ref()
-                .is_some_and(|routine| routine.final_weight().is_some()),
+            shot_uses_scale: self.shot_uses_scale(),
+            filling_by_hand: self.service_action == Some(ServiceAction::BrewBoilerFill),
         }
+    }
+
+    /// Whether the running shot looks at the scale: to end, or to hold its flow.
+    fn shot_uses_scale(&self) -> bool {
+        self.group_brewing
+            && uses_output_flow(&self.configuration.ephemeral.group_brew_control_state)
+            || self.current_routine.as_ref().is_some_and(|running| {
+                running.final_weight().is_some() || steers_on_output_flow(&running.routine)
+            })
+    }
+
+    /// What the group is held at right now: what was asked for, or without a scale the nearest
+    /// thing the machine can measure itself.
+    pub(super) fn brew_control_in_effect(&self) -> GroupBrewControlState {
+        let state = self.configuration.ephemeral.group_brew_control_state;
+        if self.operator.shot_without_scale() { on_input_flow(state) } else { state }
     }
 
     /// Ask the rules what has to happen, and do it. Before the control loops, so that nothing
@@ -187,7 +203,9 @@ impl<
             }
         }
         if orders.scale_lost {
-            log_warn!("Scale lost during a weight shot; going on without it");
+            log_warn!("Scale lost during a shot; going on by the flow meter");
+            // From the scale's flow to the meter's, without a jump in pump speed.
+            self.pump_pid_engagement.start_over();
             if let Some(routine) = &mut self.current_routine {
                 routine.without_scale = true;
             }
@@ -196,6 +214,9 @@ impl<
             // Whatever stopped it, it wasn't somebody deciding that the shot was good.
             self.finish_button_teach(false).await;
             self.end_shot().await;
+        }
+        if orders.stop_service {
+            self.end_service_action().await;
         }
         if orders.stop_hot_water && self.water_tap_dispensing {
             let reached_the_end = self
@@ -228,6 +249,8 @@ impl<
             pressure: self.brew_boiler.get_pressure(),
             fill_while_dispensing: settings.fill_while_dispensing,
             procedure: self.operator.procedure_outputs(),
+            // No reading is not a cold boiler.
+            coffee_boiler_cold: self.brew_boiler.get_temperature().is_some_and(|t| t <= FILLED_ABOVE_C),
         };
         if let Some(mechanism) = &mut self.service_mechanism {
             self.pump_report = mechanism.supervise(supervision).await;
@@ -525,8 +548,8 @@ impl<
         });
     }
 
-    /// The prerequisite this routine misses, not counting a scale: a shot carries on without one.
-    pub(super) fn missing_prerequisite(&self, routine: &Routine, count_scale: bool) -> Option<SensorCapability> {
+    /// The prerequisite this routine misses, not counting the scale's: a shot does without one.
+    pub(super) fn missing_prerequisite(&self, routine: &Routine) -> Option<SensorCapability> {
         let peripherals = self.peripheral_registry.get_peripheral_status();
         crate::routine_prerequisites::unmet_prerequisites(
             &routine.prerequisites,
@@ -534,7 +557,9 @@ impl<
             &peripherals,
         )
         .map(|missing| missing.capability)
-        .find(|capability| count_scale || *capability != SensorCapability::Weight)
+        .find(|capability| {
+            !matches!(capability, SensorCapability::Weight | SensorCapability::OutputFlowRate)
+        })
     }
 
     // ---- Free brewing, scale, next start ----------------------------------------------

@@ -328,12 +328,6 @@ pub struct DualBoilerSingleGroupController<
     /// peripheral provides which. `peripheral_registry` answers *is it connected*;
     /// this answers *what is it for*, and a prerequisite check needs both.
     machine_definition: &'a MachineDefinition,
-    /// Since when a running routine's prerequisites have been unmet, if they are.
-    ///
-    /// `None` while everything the routine needs is present. See
-    /// [`PREREQUISITE_LOSS_GRACE`] for why a running routine is not abandoned the instant
-    /// this becomes `Some`.
-    prerequisite_lost_since: Option<Instant>,
     watchdog: Option<Watchdog>,
 
     // Heating element coordination signals
@@ -602,7 +596,6 @@ impl<
             comms_status_received_instant: None,
             peripheral_registry,
             machine_definition,
-            prerequisite_lost_since: None,
             watchdog,
             interlock_enabled_signal,
             contention_strategy_signal,
@@ -877,36 +870,10 @@ impl<
             // twenty passes. A no-op on every tick but the one where a settle comes due.
             self.complete_pending_settle(false).await;
 
-            // A running routine whose prerequisites have gone away.
-            //
-            // Debounced rather than immediate: BLE re-association is owned by the comms
-            // processor and a link that merely blips must not cost a shot. See
-            // `PREREQUISITE_LOSS_GRACE`. Checked before the step below, so a routine that has
-            // lost what it needs does not take one more step on stale readings.
-            // A lost scale is not one of them: the shot goes on by its ml. See `operate`.
-            if let Some(routine) = self.current_routine.as_ref() {
-                let missing = self.missing_prerequisite(&routine.routine, false);
-
-                match (missing, self.prerequisite_lost_since) {
-                    (None, _) => self.prerequisite_lost_since = None,
-                    (Some(_), None) => self.prerequisite_lost_since = Some(Instant::now()),
-                    (Some(missing), Some(since)) => {
-                        if since.elapsed() >= crate::routine_prerequisites::PREREQUISITE_LOSS_GRACE
-                        {
-                            log_warn!(
-                                "Abandoning routine: {:?} has been unavailable for {} ms",
-                                missing,
-                                since.elapsed().as_millis()
-                            );
-                            // The cancel path, not the finished one: it runs `finally`, stops
-                            // brewing and the tap, and restores the saved configuration.
-                            self.finish_button_teach(false).await;
-                            self.handle_routine_exit(true).await;
-                            self.prerequisite_lost_since = None;
-                        }
-                    }
-                }
-            }
+            // A sensor that drops out does not end a running routine here. Stopping ruins the
+            // shot for certain, and carrying on usually doesn't: without a scale it goes by the
+            // flow meter (see `operate`), and a step waiting for a probe that is gone still has
+            // its other ends, the button, and the longest time a shot may take.
 
             // Handle routine execution
             //
@@ -1287,7 +1254,7 @@ impl<
             .unwrap_or(0.0);
 
         let control_state = if self.group_brewing {
-            self.configuration.ephemeral.group_brew_control_state
+            self.brew_control_in_effect()
         } else {
             let mut off_state = self.configuration.ephemeral.group_brew_control_state;
             off_state.mode = GroupBrewControlMode::Off;
@@ -1465,11 +1432,6 @@ impl<
         }
     }
 
-    /// Step the limit loop, or `None` if no limit is running this iteration.
-    ///
-    /// The single-boiler controller's twin, differing only in where the PID parameters live.
-    /// See its copy, and [`crate::pump_limit::LimitTransfer`] for why an engaging loop has to
-    /// inherit the commanded output.
     /// The water tap's counterpart to [`Self::apply_pump_configuration_limits`], reading the
     /// tap's own `pump_configuration`. The clamp itself is shared; only the config differs.
     fn apply_water_tap_pump_configuration_limits(&self, duty_cycle: HexadecimalDutyCycleType, is_off: bool) -> HexadecimalDutyCycleType {
@@ -1763,7 +1725,11 @@ impl<
             let current_volume = self.input_volume;
             variegated_log::emit_event(DebugEvent::BrewStarted { group: SingleGroup.as_index() });
             self.group_brewing = true;
-            let without_scale = self.current_routine.as_ref().is_some_and(|routine| routine.without_scale);
+            // Free brewing has nothing decided for it yet; a routine has.
+            let without_scale = match &self.current_routine {
+                Some(routine) => routine.without_scale,
+                None => self.situation.scale_connected == Some(false),
+            };
             self.operator.shot_started(without_scale);
             self.brew_start_time = Some(Instant::now());
             self.brew_start_input_volume = current_volume;
@@ -2007,7 +1973,7 @@ impl<
             // the ones it cannot run, so in normal use this never fires; it catches the
             // debug channel, a scheduled run, and the race where the scale drops between a
             // menu being drawn and the button being pressed.
-            if let Some(missing) = self.missing_prerequisite(&routine, false) {
+            if let Some(missing) = self.missing_prerequisite(&routine) {
                 log_warn!("Cannot start routine {}: needs {:?}", routine_index, missing);
                 variegated_log::emit_event(DebugEvent::RoutineRefused {
                     index: routine_index.to_storage_index(),
@@ -2015,12 +1981,12 @@ impl<
                 });
                 return;
             }
-            // A weight stop without a scale: by its ml, or when somebody said to go ahead.
-            let no_scale = self.situation.scale_connected == Some(false)
-                && crate::routine_prerequisites::ends_on_weight(&routine);
+            // A weight stop without a scale: by its ml, or when somebody said to go ahead. A shot
+            // that only holds its flow by the scale needs no asking, the flow meter stands in.
+            let no_scale = self.situation.scale_connected == Some(false);
             if no_scale
+                && crate::routine_prerequisites::ends_on_weight(&routine)
                 && without_scale == operate::WithoutScale::IfItHasVolume
-                && self.missing_prerequisite(&routine, true).is_some()
                 && !self.has_volume(routine_index, routine_crc, &routine)
             {
                 self.note_refusal(
@@ -2136,7 +2102,6 @@ impl<
 
         // Cleared here rather than only where a routine ends, so a routine started while
         // a previous one's loss timer was still armed does not inherit it.
-        self.prerequisite_lost_since = None;
         self.current_routine = Some(routine_execution_context);
         variegated_log::emit_event(DebugEvent::RoutineStarted { index: routine_index.to_storage_index() });
     }
@@ -2218,7 +2183,6 @@ impl<
         self.hand_routine_brew_to_manual().await;
 
         self.previous_routine_step = None;
-        self.prerequisite_lost_since = None;
     }
 }
 

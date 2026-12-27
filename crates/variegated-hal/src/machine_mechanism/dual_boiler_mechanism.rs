@@ -140,6 +140,9 @@ impl<'a> DualBoilerMechanism<'a> {
         let rules = Rules {
             guard_group: self.supervision.boiler_guard,
             has_tacho: self.supervision.has_tacho,
+            cold_fill: self.supervision.coffee_boiler_cold
+                && self.supervision.procedure.is_none()
+                && self.service_request == Some(ServiceAction::BrewBoilerFill),
         };
         let readings = Readings { rpm: self.supervision.rpm, pressure: self.supervision.pressure };
         let outputs = self.guard.step(Instant::now().as_millis(), wanted, readings, rules);

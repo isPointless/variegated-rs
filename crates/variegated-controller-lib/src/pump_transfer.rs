@@ -121,6 +121,12 @@ impl PumpPidEngagement {
         }
     }
 
+    /// The quantity being held is about to be measured by something else, mid-shot. The next step
+    /// takes over from the speed the pump has now instead of jumping to the new reading.
+    pub fn start_over(&mut self) {
+        self.engaged = false;
+    }
+
     /// Record the duty cycle actually sent to the pump this iteration.
     pub fn record_commanded_duty(&mut self, duty: HexadecimalDutyCycleType) {
         self.last_commanded_duty = duty;

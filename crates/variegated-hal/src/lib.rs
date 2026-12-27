@@ -811,6 +811,8 @@ pub struct Supervision {
     pub fill_while_dispensing: bool,
     /// What a running procedure wants. It has the machine to itself, also while off.
     pub procedure: Option<variegated_control_algorithm::pump_guard::Outputs>,
+    /// The coffee boiler is known to be cold, so it can be filled before it has any pressure.
+    pub coffee_boiler_cold: bool,
 }
 
 impl Default for Supervision {
@@ -823,6 +825,7 @@ impl Default for Supervision {
             pressure: None,
             fill_while_dispensing: false,
             procedure: None,
+            coffee_boiler_cold: false,
         }
     }
 }

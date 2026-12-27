@@ -5,7 +5,7 @@
 //! next to it.
 
 use super::heating::{HeatingInputs, HeatingPermit, HeatingRules};
-use super::procedure::{Event, ProcedureInputs, Procedures};
+use super::procedure::{COFFEE_FILL_MS, Event, ProcedureInputs, Procedures};
 use super::startup::{StartupInputs, StartupQuestions};
 use super::water::{FillControl, FillInputs, TankWatch};
 use super::{LONGEST_SHOT_MS, REST_BEFORE_SCHEDULED_OFF_MS, SCALE_SILENT_MS};
@@ -61,8 +61,11 @@ pub struct Situation {
     pub scale_connected: Option<bool>,
     /// How long ago it last sent a weight.
     pub scale_silent_ms: Option<u64>,
-    /// The running shot waits for a weight.
-    pub shot_uses_weight: bool,
+    /// The running shot looks at the scale: to end, or to hold its flow.
+    pub shot_uses_scale: bool,
+
+    /// Somebody is filling the coffee boiler from the service menu.
+    pub filling_by_hand: bool,
 }
 
 /// What the controller has to do. Usually nothing.
@@ -72,6 +75,8 @@ pub struct Orders {
     /// The shot ran into the longest time any shot may take.
     pub shot_took_too_long: bool,
     pub stop_hot_water: bool,
+    /// End what the service menu has running.
+    pub stop_service: bool,
     pub switch_off: bool,
     pub switch_on: bool,
     /// The group has just really opened: time and ml start counting now.
@@ -119,6 +124,7 @@ pub struct Operator {
     /// Since when the scale has been reporting without gaps.
     streaming_since: Option<u64>,
     hot_water_since: Option<u64>,
+    filling_since: Option<u64>,
     last_use: u64,
     scheduled_off: bool,
 
@@ -154,6 +160,7 @@ impl Operator {
             shot: None,
             streaming_since: None,
             hot_water_since: None,
+            filling_since: None,
             last_use: 0,
             scheduled_off: false,
             teaching: None,
@@ -203,6 +210,11 @@ impl Operator {
     /// A procedure or an open question has the machine to itself: no shots, no hot water.
     pub fn occupied(&self) -> bool {
         self.procedures.is_running() || self.question.is_some()
+    }
+
+    /// The running shot does without a scale.
+    pub fn shot_without_scale(&self) -> bool {
+        self.shot.is_some_and(|shot| shot.without_scale)
     }
 
     pub fn procedure_running(&self) -> bool {
@@ -315,6 +327,11 @@ impl Operator {
         self.run_procedure(at, &mut orders);
         self.watch_shot(at, empty, &mut orders);
         self.watch_hot_water(at, empty, &mut orders);
+        // Nothing measures when the coffee boiler is full, so a forgotten fill ends by the clock.
+        self.filling_since = at.filling_by_hand.then(|| self.filling_since.unwrap_or(now));
+        orders.stop_service |=
+            self.filling_since.is_some_and(|since| now.saturating_sub(since) >= COFFEE_FILL_MS);
+
 
         if at.steam_dry == Some(true) && self.record.level_probe_bad {
             // It moves again, so there was nothing wrong with it, or no longer.
@@ -363,6 +380,7 @@ impl Operator {
         let Some(fault) = new else { return };
         orders.stop_shot = at.brewing || at.routine;
         orders.stop_hot_water = at.dispensing;
+        orders.stop_service = at.filling_by_hand;
         self.fill_blocked = self.filling && !at.brewing && !at.dispensing;
         // Shooting past 9 bar is how a backflush round may end, not something to report.
         if fault == Fault::OverPressure && self.procedures.is_running() {
@@ -451,7 +469,7 @@ impl Operator {
         }
         orders.stop_shot |= empty && !at.finish_run;
 
-        if at.shot_uses_weight && !shot.without_scale {
+        if at.shot_uses_scale && !shot.without_scale {
             let silent = shot.expects_stream
                 && at.scale_silent_ms.is_some_and(|silent| silent >= SCALE_SILENT_MS);
             let gone = at.scale_connected == Some(false);
@@ -515,7 +533,7 @@ impl Operator {
                 elapsed_seconds,
                 target_seconds: self.hot_water_limit(),
             }),
-            shot_on_volume: self.shot.is_some_and(|shot| at.shot_uses_weight && shot.without_scale),
+            shot_on_volume: self.shot.is_some_and(|shot| at.shot_uses_scale && shot.without_scale),
             ..OperationStatus::default()
         };
         let first_start_open =
@@ -572,6 +590,7 @@ mod tests {
             let orders = operator.tick(&Situation { now, ..situation });
             all.stop_shot |= orders.stop_shot;
             all.shot_took_too_long |= orders.shot_took_too_long;
+            all.stop_service |= orders.stop_service;
             all.stop_hot_water |= orders.stop_hot_water;
             all.switch_off |= orders.switch_off;
             all.switch_on |= orders.switch_on;
@@ -681,11 +700,23 @@ mod tests {
     }
 
     #[test]
+    fn a_forgotten_fill_from_the_service_menu_ends() {
+        let filling = Situation { on: false, filling_by_hand: true, ..ready() };
+        let mut operator = operator();
+        assert!(!run(&mut operator, 0, 300_000, filling).stop_service);
+        assert!(run(&mut operator, 300_000, 300_100, filling).stop_service);
+        run(&mut operator, 300_100, 300_200, Situation { filling_by_hand: false, ..filling });
+        assert!(!run(&mut operator, 300_200, 301_000, filling).stop_service);
+        let fault = Situation { fault: Some(Fault::PumpStopped), ..filling };
+        assert!(run(&mut operator, 301_000, 301_100, fault).stop_service);
+    }
+
+    #[test]
     fn a_silent_scale_is_noticed_only_if_it_was_talking() {
         let weighing = Situation {
             brewing: true,
             group_open: true,
-            shot_uses_weight: true,
+            shot_uses_scale: true,
             scale_connected: Some(true),
             scale_silent_ms: Some(100),
             ..ready()
