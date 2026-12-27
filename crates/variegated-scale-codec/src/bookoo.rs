@@ -68,6 +68,14 @@ pub const SIGN_POSITIVE: u8 = 0x2B;
 /// Sign byte for a negative value: ASCII `'-'`.
 pub const SIGN_NEGATIVE: u8 = 0x2D;
 
+/// Whether an advertised name belongs to a BooKoo scale.
+///
+/// The scale usually advertises its service as well, but not in every packet, and without a phone
+/// at hand nobody is there to pick the right driver.
+pub fn is_bookoo_name(name: &str) -> bool {
+    crate::simple::contains_ignore_case(name, "bookoo_sc")
+}
+
 /// XOR of every byte given.
 ///
 /// The checksum rule for both directions: a frame's last byte is this, computed over all

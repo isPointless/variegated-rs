@@ -51,3 +51,4 @@
 
 pub mod acaia;
 pub mod bookoo;
+pub mod simple;
