@@ -19,6 +19,7 @@
 
 pub(crate) mod fixtures;
 mod labels;
+mod lcd;
 mod machine;
 mod rows;
 mod view;

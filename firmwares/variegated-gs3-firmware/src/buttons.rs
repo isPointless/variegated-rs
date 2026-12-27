@@ -24,7 +24,7 @@
 //!
 //! # Time
 //!
-//! The host and the recognizer take milliseconds as a `u64`, so they can be host-tested; this
+//! The host takes milliseconds as a `u64`, so they can be host-tested; this
 //! task converts with `Instant::now().as_millis()` at the boundary. The displays compare a
 //! notice's deadline against the same clock.
 
@@ -33,14 +33,14 @@ use defmt;
 use embassy_futures::select::{select, Either};
 use embassy_sync::channel::Sender;
 use embassy_time::{Instant, Timer};
-use variegated_buttons::{ButtonEventRecognizer, ButtonSet};
+use variegated_buttons::ButtonSet;
 use variegated_controller_lib::routine::RoutineRepository as RoutineRepositoryTrait;
 use variegated_controller_lib::schedule::{schedule_at, ScheduleStore as ScheduleStoreTrait};
 use variegated_controller_lib::settings::SettingsStorage;
-use variegated_controller_types::{MachineCommand, SingleGroupControllerGroups};
+use variegated_controller_types::{MachineCommand, RoutineIndex, SingleGroupControllerGroups};
 use variegated_machine_menu::{apply_schedule_change, routine_rows, schedule_rows};
 use variegated_mcp230xx::{InterruptMode, Port};
-use variegated_menu_content::panel::{PanelHost, PanelLayout};
+use variegated_menu_content::panel::{ButtonShot, PanelHost, PanelLayout};
 use variegated_menu_content::tree::ExternalScreen;
 use variegated_rp235x_atomic_raw_mutex::AtomicRawMutex;
 
@@ -157,14 +157,13 @@ pub async fn button_controller_task(
     menu_sender: MenuSender,
     menu_config_sender: crate::menu::MenuConfigSender,
 ) {
-    let mut recognizer = ButtonEventRecognizer::new();
     let mut host = PanelHost::new(crate::menu::PANEL, Some(PanelLayout::Gs3), crate::menu::PANEL_ORIGIN_MAX);
     let mut service_action_receiver = crate::SERVICE_ACTION_WATCH
         .receiver()
         .expect("the service action watch has a receiver slot for the button task");
-    #[cfg(feature = "eyespi-hmi")]
-    let lights_sender = crate::hmi_leds::BUTTON_LIGHTS.sender();
-    #[cfg(feature = "eyespi-hmi")]
+    #[cfg(any(feature = "eyespi-hmi", feature = "pwm-leds"))]
+    let lights_sender = crate::menu::BUTTON_LIGHTS.sender();
+    #[cfg(any(feature = "eyespi-hmi", feature = "pwm-leds"))]
     let mut lights_published = None;
 
     defmt::info!("Button controller task started");
@@ -232,21 +231,31 @@ pub async fn button_controller_task(
             host.set_machine_definition(*crate::MACHINE_DEFINITION_REF.lock().await);
         }
 
-        // The four function slots' prerequisites, for their lights, re-read whenever the
-        // routine list changed. The generation is read before the slots, so a change landing
+        // The shots on buttons 1-4: where each one stops and whether it needs a scale, read again
+        // whenever a routine changed. The generation is read before the shots, so a change landing
         // mid-read is picked up on the next iteration.
         let generation = variegated_controller_lib::routine::ROUTINES_GENERATION
             .load(core::sync::atomic::Ordering::Relaxed);
-        if host.function_slots_stale(generation) {
+        if host.button_shots_stale(generation) {
             let mut repository = routine_repository.lock().await;
-            let mut slots: [Option<Vec<_>>; variegated_menu_content::panel::FUNCTION_BUTTONS] = Default::default();
-            for (slot, prerequisites) in slots.iter_mut().enumerate() {
-                *prerequisites = repository
-                    .get_routine(variegated_controller_types::RoutineIndex::Function(slot as u32))
-                    .await
-                    .map(|routine| routine.prerequisites.clone());
+            let mut shots = Vec::new();
+            for slot in 0..variegated_menu_content::panel::FUNCTION_BUTTONS {
+                let routine = repository.get_routine(RoutineIndex::Function(slot as u32)).await;
+                shots.push(ButtonShot::of(slot, routine));
             }
-            host.set_function_prerequisites(generation, slots);
+            drop(repository);
+            if let Ok(shots) = shots.try_into() {
+                host.set_button_shots(generation, shots);
+            }
+        }
+
+        // A shot plan somebody is opening, and one they just saved.
+        if let Some(index) = host.wanted_plan() {
+            let routine = routine_repository.lock().await.get_routine(index).await.cloned();
+            host.provide_plan(routine.as_ref(), Instant::now().as_millis());
+        }
+        if let Some(save) = host.take_plan_to_save() {
+            send_all(&command_sender, alloc::vec![save]);
         }
 
         // Fetch what the open menu needs, here rather than in the event path: the ESP
@@ -374,12 +383,8 @@ pub async fn button_controller_task(
         let now = Instant::now().as_millis();
         if let Some(raw_state) = sample {
             let buttons = button_set_from_port_a(raw_state);
-            host.set_raw_buttons(buttons);
-            if let Some(event) = recognizer.update(buttons, now) {
-                defmt::debug!("Button event: {:?}", event);
-                let commands = host.handle_panel_event(event, now);
-                send_all(&command_sender, commands);
-            }
+            let commands = host.sample_buttons(buttons, now);
+            send_all(&command_sender, commands);
         }
 
         // Every iteration: a long hold reaching its duration, and a provisioning request nothing
@@ -417,7 +422,7 @@ pub async fn button_controller_task(
 
         // The button lights, on the same terms: every iteration, sent only on change. They are a
         // function of the host's state and of the clock -- a fired hold's flash lapses on its own.
-        #[cfg(feature = "eyespi-hmi")]
+        #[cfg(any(feature = "eyespi-hmi", feature = "pwm-leds"))]
         if let Some(lights) = host.button_lights(Instant::now().as_millis())
             && Some(lights) != lights_published
         {

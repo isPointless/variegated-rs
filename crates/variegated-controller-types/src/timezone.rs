@@ -14,6 +14,62 @@ use crc::{Crc, CRC_32_ISCSI};
 /// repeated per row.
 pub const TIMEZONE_NAME_LEN: usize = 64;
 
+/// The zones the machine's own panel offers, west to east within each region.
+///
+/// Six buttons are no way to type a name, so this is a list to step through, and it has to stay
+/// short enough for that. **Every name here must also be in `CHRONO_TZ_TIMEZONE_FILTER`** in the
+/// three `.cargo/config.toml` files, or the firmware has never heard of the zone it offers.
+/// `variegated-controller-lib` has a test that checks it.
+pub const PANEL_TIMEZONES: &[&str] = &[
+    "UTC",
+    "Europe/Lisbon",
+    "Europe/Dublin",
+    "Europe/London",
+    "Europe/Madrid",
+    "Europe/Paris",
+    "Europe/Brussels",
+    "Europe/Amsterdam",
+    "Europe/Zurich",
+    "Europe/Berlin",
+    "Europe/Rome",
+    "Europe/Copenhagen",
+    "Europe/Oslo",
+    "Europe/Prague",
+    "Europe/Vienna",
+    "Europe/Stockholm",
+    "Europe/Budapest",
+    "Europe/Warsaw",
+    "Europe/Athens",
+    "Europe/Sofia",
+    "Europe/Bucharest",
+    "Europe/Helsinki",
+    "Europe/Istanbul",
+    "Africa/Johannesburg",
+    "Asia/Jerusalem",
+    "Asia/Dubai",
+    "Asia/Kolkata",
+    "Asia/Bangkok",
+    "Asia/Singapore",
+    "Asia/Hong_Kong",
+    "Asia/Shanghai",
+    "Asia/Seoul",
+    "Asia/Tokyo",
+    "Australia/Perth",
+    "Australia/Adelaide",
+    "Australia/Brisbane",
+    "Australia/Sydney",
+    "Pacific/Auckland",
+    "America/Vancouver",
+    "America/Los_Angeles",
+    "America/Phoenix",
+    "America/Denver",
+    "America/Mexico_City",
+    "America/Chicago",
+    "America/Toronto",
+    "America/New_York",
+    "America/Sao_Paulo",
+];
+
 /// The machine's timezone, as an IANA zone name.
 ///
 /// **A name, not a `chrono_tz::Tz`.** That type is an enum generated at build time from the

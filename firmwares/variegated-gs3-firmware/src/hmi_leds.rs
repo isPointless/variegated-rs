@@ -7,7 +7,7 @@
 //! x1 as TI recommends. See the constants below for how the chips are set up for them.
 //!
 //! **What** each light shows is decided by the panel host on the button task, and published on
-//! [`BUTTON_LIGHTS`]; the rule itself is [`variegated_menu_content::panel::lights`], where it
+//! [`crate::menu::BUTTON_LIGHTS`]; the rule itself is [`variegated_menu_content::panel::lights`], where it
 //! is host-tested. This task only renders it: the palette, the animation shapes, and the chips.
 //!
 //! **Breathing and the hold effects run on the chips' own animation engines**, not on this
@@ -20,21 +20,17 @@
 //! whether switching a light between solid and animated disturbs the others.
 
 use embassy_futures::select::{select, Either};
-use embassy_sync::watch::Watch;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::i2c::I2c;
 use variegated_menu_content::panel::lights::{ButtonLight, Effect, Tone, BUTTONS};
-use variegated_hal::SyncSendRawMutex;
 use variegated_lp5813::{
     BoostVoltage, ClampVoltage, ClampWindow, Color, Deghost, DriveMode, Error, Lp5813,
     Lp5813Broadcast, Lp5813Rgb, LsdThreshold, MaxCurrent, Out, PatternRepeat, Rgb, RgbAnimation,
     RgbAnimationBuilder, RgbFaults, RgbLayout, SyncMode, TimeCode,
 };
 
+use crate::menu::BUTTON_LIGHTS;
 use crate::QwiicI2CDevice;
-
-/// What each button's light shows, published by the button task whenever it changes.
-pub static BUTTON_LIGHTS: Watch<SyncSendRawMutex, [ButtonLight; BUTTONS], 1> = Watch::new();
 
 /// LEDs per chip: the A has buttons 1-3, the B 4-6.
 const LEDS_PER_CHIP: usize = 3;
@@ -145,7 +141,7 @@ fn colour(tone: Tone) -> Rgb {
         Tone::Sleep => WHITE,
         Tone::Heating => LIGHT_YELLOW,
         Tone::Ready => LIGHT_GREEN,
-        Tone::Unavailable | Tone::Stop => RED,
+        Tone::Stop => RED,
     }
 }
 
@@ -175,6 +171,17 @@ fn standby_breath(colour: Rgb) -> RgbAnimation {
         .fade_to(dimmed(colour), TimeCode::Ms1520)
         .build()
         .expect("three segments fit")
+}
+
+/// The button of whatever is running: on and off, about once a second.
+fn blinking(colour: Rgb) -> RgbAnimation {
+    RgbAnimationBuilder::starting_at(colour)
+        .hold(TimeCode::Ms540)
+        .jump_to(Rgb::BLACK)
+        .hold(TimeCode::Ms540)
+        .jump_to(colour)
+        .build()
+        .expect("four segments fit")
 }
 
 /// A hold under way: up from dark to full over the time it still has to go, then held there.
@@ -210,7 +217,9 @@ fn render(light: ButtonLight) -> Render {
     let colour = colour(light.tone);
     match light.effect {
         Effect::Off => Render::Colour(Rgb::BLACK),
+        Effect::Dimmed => Render::Colour(dimmed(colour)),
         Effect::Solid => Render::Colour(colour),
+        Effect::Blinking => Render::Animation(blinking(colour)),
         Effect::Breathing if light.tone == Tone::Sleep => Render::Animation(sleep_breath(colour)),
         Effect::Breathing => Render::Animation(standby_breath(colour)),
         Effect::HoldRising { ramp_ms } => Render::Animation(hold_rising(colour, ramp_ms)),

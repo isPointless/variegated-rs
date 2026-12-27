@@ -1992,6 +1992,8 @@ impl<
             return;
         }
         let mut repo = self.routine_repository.lock().await;
+        // A shot button whose shot was deleted on the web page runs its default one.
+        crate::routine::ensure_shot(&mut *repo, routine_index).await;
         // Cloned rather than borrowed so the CRC lookup below can take `repo` again; see the
         // twin in `single_boiler_single_group` for why that costs nothing net.
         let routine = repo.get_routine(routine_index).await.cloned();

@@ -128,6 +128,9 @@ pub fn full_context() -> MenuContext {
             brew_actions: Some(BrewActions::default()),
             empty_tank_guard: Some(true),
             finish_run_on_empty: Some(true),
+            operator: Some(Default::default()),
+            tea_pump: Some(true),
+            one_heater: Some(false),
         },
         panel_origin: Default::default(),
         panel_origin_max: variegated_controller_types::panel::PanelOrigin { x: 38, y: 53 },
@@ -135,6 +138,8 @@ pub fn full_context() -> MenuContext {
         service_action: None,
         tank_level: Some(100),
         service_boiler_level: Some(100),
+        scale_known: true,
+        scale_saved: false,
     }
 }
 

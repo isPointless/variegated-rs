@@ -46,7 +46,7 @@ pub use brew::{
 };
 pub use format::{format_value, unit_suffix, UnitStyle, VALUE_TEXT_LEN};
 pub use free_brew::{
-    free_brew_bounds, next_free_brew_mode, FreeBrewMeasurements, FreeBrewState, FREE_BREW_MODES,
+    free_brew_bounds, lowest_target, next_free_brew_mode, FreeBrewMeasurements, FreeBrewState, FREE_BREW_MODES,
 };
 pub use listing::{RoutineRow, RoutineRows, MAX_MENU_ROUTINES, ROUTINE_NAME_LEN, routine_rows};
 pub use parameters::{

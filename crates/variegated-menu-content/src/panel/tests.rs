@@ -16,9 +16,9 @@ use variegated_controller_types::{
 };
 
 use super::layout::{PanelHold, PanelLayout, PanelMeaning};
-use super::lights::{Effect, Tone, BREW_BUTTON, WATER_BUTTON};
+use super::lights::{Effect, BREW_BUTTON, WATER_BUTTON};
 use super::screen::DisplayMode;
-use super::{PanelHost, NOTICE_DURATION_MS, WIFI_REQUEST_TIMEOUT_MS};
+use super::{Front, PanelHost, NOTICE_DURATION_MS, WIFI_REQUEST_TIMEOUT_MS};
 use crate::machine::{MenuEffect, MenuIntent, PanelSetting};
 use crate::profile::{Machine, MenuProfile};
 use crate::tree::{DataPointSwitch, MenuId};
@@ -126,14 +126,15 @@ fn the_screen_follows_the_machine_and_never_waits_on_a_summary() {
 // ---- holds --------------------------------------------------------------------------------
 
 #[test]
-fn holding_the_brew_button_opens_the_menu_a_second_and_a_half_after_the_finger_lands() {
+fn holding_the_brew_button_opens_teach_a_second_and_a_half_after_the_finger_lands() {
     let mut host = gs3();
     host.update_status(&on(), 0);
     hold(&mut host, button(BREW_BUTTON), 0);
     host.tick(1499);
-    assert!(!host.menu().is_open());
+    assert_eq!(host.front(), Front::None);
     host.tick(1500);
-    assert_eq!(host.menu().top(), Some(MenuId::Root));
+    assert_eq!(host.front(), Front::Teach);
+    assert!(!host.menu().is_open());
 }
 
 #[test]
@@ -142,7 +143,7 @@ fn the_menu_hold_is_refused_while_the_machine_is_busy() {
     host.update_status(&brewing(), 0);
     hold(&mut host, button(BREW_BUTTON), 0);
     host.tick(2000);
-    assert!(!host.menu().is_open());
+    assert_eq!(host.front(), Front::None);
 }
 
 #[test]
@@ -326,16 +327,6 @@ fn a_rising_hold_shows_on_its_button_and_the_menu_opening_flashes_it() {
     assert_eq!(lights[BREW_BUTTON].effect, Effect::HoldConfirmed);
     let lights = host.button_lights(1500 + 600).unwrap();
     assert_ne!(lights[BREW_BUTTON].effect, Effect::HoldConfirmed, "the flash lapses on its own");
-}
-
-#[test]
-fn an_empty_function_slot_is_lit_as_unavailable_on_idle() {
-    let mut host = gs3();
-    host.update_status(&on(), 0);
-    host.set_function_prerequisites(1, [Some(Vec::new()), None, Some(Vec::new()), Some(Vec::new())]);
-    let lights = host.button_lights(0).unwrap();
-    assert_eq!(lights[1].tone, Tone::Unavailable);
-    assert_eq!(lights[0].effect, Effect::Breathing);
 }
 
 #[test]

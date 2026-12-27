@@ -19,18 +19,18 @@ use variegated_controller_types::{
 
 /// The brew control modes a button panel offers, in cycle order.
 ///
-/// A curated four of [`GroupBrewControlMode`]'s ten. The four `*Curve` variants each need a
+/// A curated three of [`GroupBrewControlMode`]'s ten. The four `*Curve` variants each need a
 /// `ControlCurve` -- five numbers -- which is not something four buttons or an encoder can
 /// enter, and `FullOn` and `OutputFlowRate` have no target this layer knows how to bound.
 /// Offering a mode whose target the panel then cannot set would be worse than not offering
 /// it at all.
 ///
-/// `Off` is last so that cycling forward from a working mode does not pass through it.
-pub const OFFERED_BREW_MODES: [GroupBrewControlMode; 4] = [
+/// `Off` is not among them: a brew with the pump off does nothing, and on a machine that opens its
+/// group only for a turning pump it would never start.
+pub const OFFERED_BREW_MODES: [GroupBrewControlMode; 3] = [
     GroupBrewControlMode::Pressure,
     GroupBrewControlMode::GroupFlowRate,
     GroupBrewControlMode::FixedDutyCycle,
-    GroupBrewControlMode::Off,
 ];
 
 /// The mode after this one, wrapping.
@@ -51,7 +51,7 @@ pub fn next_brew_mode(current: GroupBrewControlMode) -> GroupBrewControlMode {
 /// that reason and not because the modes have short names.
 ///
 /// A mode outside [`OFFERED_BREW_MODES`] reads `othr` rather than being mapped onto one of
-/// the four: the machine really is doing something else, and naming it `Prs` would claim
+/// those: the machine really is doing something else, and naming it `Prs` would claim
 /// otherwise on the one screen a user would check.
 pub fn brew_mode_label(mode: GroupBrewControlMode) -> &'static str {
     match mode {
@@ -171,15 +171,14 @@ mod tests {
     }
 
     #[test]
-    fn off_is_last_so_cycling_forward_does_not_pass_through_it() {
-        // Cycling from a working mode should reach the other working modes first. Landing on
-        // Off in the middle would switch the group off on the way past.
+    fn cycling_never_reaches_off_and_leaves_it() {
         assert_eq!(next_brew_mode(GroupBrewControlMode::Pressure), GroupBrewControlMode::GroupFlowRate);
         assert_eq!(
             next_brew_mode(GroupBrewControlMode::GroupFlowRate),
             GroupBrewControlMode::FixedDutyCycle
         );
-        assert_eq!(next_brew_mode(GroupBrewControlMode::FixedDutyCycle), GroupBrewControlMode::Off);
+        assert_eq!(next_brew_mode(GroupBrewControlMode::FixedDutyCycle), GroupBrewControlMode::Pressure);
+        assert_eq!(next_brew_mode(GroupBrewControlMode::Off), GroupBrewControlMode::Pressure);
     }
 
     #[test]

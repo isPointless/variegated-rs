@@ -31,7 +31,7 @@ use variegated_machine_menu::{parameter_adjustable, ParameterValues, ScheduleCha
 use crate::profile::{EditorAction, MenuProfile};
 use crate::rows::{geometry_for, resolve, rows, RowRef};
 use crate::tree::{
-    activate, activate_hold, confirm_editor, DataPointSwitch, EditorState, ExternalScreen, Menu,
+    activate, activate_hold, confirm_editor, confirmed, DataPointSwitch, EditorState, ExternalScreen, Menu,
     MenuActivation, MenuContext, MenuData, MenuId, MenuItemKind, MenuKind, MenuRow,
 };
 
@@ -349,6 +349,18 @@ impl MenuMachine {
                     MenuKind::TimeEditor => self.handle_time(intent, id, profile),
                     MenuKind::ButtonTest => match intent {
                         MenuIntent::BackHold => self.pop(),
+                        _ => MenuOutcome::nothing(),
+                    },
+                    MenuKind::Confirm => match (id, intent) {
+                        (_, MenuIntent::Back) => self.pop(),
+                        // A press is not enough to erase a machine; see `PanelHold::Reset`.
+                        (MenuId::ResetToDefaults, MenuIntent::Activate) => MenuOutcome::nothing(),
+                        (_, MenuIntent::Activate | MenuIntent::ActivateHold) => {
+                            let command = confirmed(id, ctx);
+                            let mut out = self.pop();
+                            out.command = command;
+                            out
+                        }
                         _ => MenuOutcome::nothing(),
                     },
                 }

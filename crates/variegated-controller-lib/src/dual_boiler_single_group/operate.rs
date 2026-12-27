@@ -368,7 +368,7 @@ impl<
 
     fn set_clock(&mut self, time: variegated_controller_types::ManualTime) {
         if TimeKeeper::is_authoritative() {
-            command::refuse("SetClock", "the time comes from the internet");
+            self.announce_refusal(RefusalReason::ClockIsAutomatic);
             return;
         }
         let known = TimeKeeper::now_local().map(|now| now.date_naive());

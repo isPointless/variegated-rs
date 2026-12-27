@@ -62,7 +62,7 @@ pub use slots::{Annotation, DataPoint, DataPointMask, Offer, Role};
 pub use trace::{Phase, ShotTrace};
 pub use view::{
     Clock, Command, ExitView, FreeBrewView, HourMinute, IdleView, Mark, MarkState, NextEvent,
-    OffView, Outcome, Overlay, PanelView, PostView, Quantity, Readiness, RoutineView, StateView,
+    Card, Line, OffView, Outcome, Overlay, PanelView, PostView, Quantity, Readiness, RoutineView, StateView,
     StepView,
 };
 
@@ -108,6 +108,7 @@ where
         StateView::FreeBrew(brew) => states::free_brew::draw(brew, w, target)?,
         StateView::Routine(routine) => states::routine::draw(routine, w, target)?,
         StateView::Post(post) => states::post::draw(post, w, target)?,
+        StateView::Card(card) => states::card::draw(card, w, target)?,
     }
 
     // One position, one size, every state. Free-brewing used to lay its marks along the

@@ -1,229 +1,116 @@
-//! LED breathing controller for dual boiler espresso machine
+//! The six lights in the original keypad, driven by the TLC59108 on the carrier.
 //!
-//! This module provides LED breathing effects using the TLC59108 8-channel LED driver.
-//! The breathing patterns provide visual feedback about the machine's operational state:
+//! What each light shows is decided by the panel host on the button task, and published on
+//! [`BUTTON_LIGHTS`]; the rule is [`variegated_menu_content::panel::lights`], where it is tested.
+//! This task turns that into brightness, thirty times a second.
 //!
-//! - **Fixed behavior**: LEDs 1-4, 6-7 always breathe at low level (5-48 brightness, 9 second cycle)
-//! - **LED 0**: Breathes intensely (192-255, 1 second cycle) when dispensing water, otherwise low level
-//! - **LED 5**: Breathes intensely (192-255, 1 second cycle) when brewing, otherwise low level
-//!
-//! The breathing effects use sine wave calculations to create smooth, organic-looking
-//! light transitions that are visually pleasing and clearly indicate machine status.
+//! These lights have one colour, so a light's tone is ignored: what it says is in how it moves.
 
+use defmt;
 use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_rp::i2c::{Async, I2c};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
-use embassy_time::{Instant, Timer};
-use defmt;
+use embassy_time::{Duration, Instant, Timer};
 use num_traits::float::Float;
-use variegated_controller_types::{
-    MachineMode, SingleGroupControllerGroups, Status,
-};
+use variegated_menu_content::panel::lights::{ButtonLight, Effect, BUTTONS};
 use variegated_tlc59108::{LedState, Tlc59108};
-use crate::StatusSubscriber;
 
-/// Update rate for LED animations (30Hz for smooth transitions)
-const LED_UPDATE_INTERVAL_MS: u64 = 33;
+use crate::menu::BUTTON_LIGHTS;
 
-/// Number of LEDs on the TLC59108 controller
-const NUM_LEDS: usize = 8;
+/// Between two updates. Thirty a second is smooth to the eye.
+const UPDATE_INTERVAL: Duration = Duration::from_millis(33);
 
-/// Idle breathing cycle period in seconds
-const IDLE_BREATHING_PERIOD: f32 = 9.0;
+/// The driver's outputs. The board uses 0-5 for the buttons; 6 and 7 are not connected.
+const CHANNELS: usize = 8;
 
-/// Brewing breathing cycle period in seconds
-const BREWING_BREATHING_PERIOD: f32 = 1.0;
+const FULL: u8 = 255;
+/// Visible in a kitchen, not annoying in a dark one.
+const DIMMED: u8 = 16;
+/// The lowest and highest point of a breath, and how long one takes. It never goes dark, so a
+/// machine that is on can't be mistaken for one that is off.
+const BREATH_LOW: f32 = 6.0;
+const BREATH_HIGH: f32 = 160.0;
+const BREATH_MS: u64 = 5_000;
+/// One blink, on and off.
+const BLINK_MS: u64 = 1_000;
+/// Each of the four parts of the double flash that says a hold did something.
+const FLASH_MS: u64 = 100;
 
-/// Idle breathing brightness range (2 to 63)
-const IDLE_MIN_BRIGHTNESS: f32 = 5.0;
-const IDLE_MAX_BRIGHTNESS: f32 = 48.0;
-
-/// Brewing breathing brightness range (192 to 255)
-const BREWING_MIN_BRIGHTNESS: f32 = 192.0;
-const BREWING_MAX_BRIGHTNESS: f32 = 255.0;
-
-/// PI constant for sine wave calculations
-const PI: f32 = 3.14159265359;
-
-/// LED breathing state tracker
-pub struct LedBreathingState {
-    /// Current machine mode (Off, On, PowerSaveStandby)
-    machine_mode: MachineMode,
-    /// Current brewing state (from status subscription)
-    is_brewing: bool,
-    /// Current water dispensing state (from status subscription)
-    is_dispensing: bool,
-    /// When the current breathing cycle started
-    start_time: Instant,
-    /// Last LED update time for rate limiting
-    last_update: Instant,
+/// The output a button's light is on. They run the other way round: button 1 is on output 5.
+const fn channel(button: usize) -> usize {
+    BUTTONS - 1 - button
 }
 
-impl LedBreathingState {
-    /// Create a new LED breathing state tracker
-    pub fn new() -> Self {
-        let now = Instant::now();
-        Self {
-            machine_mode: MachineMode::Off,
-            is_brewing: false,
-            is_dispensing: false,
-            start_time: now,
-            last_update: now,
+/// How bright a light is, `since_ms` after it was given its effect. Breaths run on the clock
+/// instead, so that all buttons breathe together whenever each of them started.
+fn brightness(effect: Effect, since_ms: u64, now_ms: u64) -> u8 {
+    match effect {
+        Effect::Off => 0,
+        Effect::Dimmed => DIMMED,
+        Effect::Solid => FULL,
+        Effect::Breathing => {
+            let turn = (now_ms % BREATH_MS) as f32 / BREATH_MS as f32;
+            let height = (1.0 - (turn * core::f32::consts::TAU).cos()) / 2.0;
+            // Squared, because an eye sees the low half of a straight ramp as most of it.
+            (BREATH_LOW + (BREATH_HIGH - BREATH_LOW) * height * height) as u8
         }
-    }
-
-    /// Update status from the status receiver
-    pub fn update_status(&mut self, status: &Status) {
-        // Track machine mode
-        self.machine_mode = status.mode;
-
-        let new_brewing_state = status.get_group_status(SingleGroupControllerGroups::SingleGroup.as_index())
-            .map(|group| group.is_brewing)
-            .unwrap_or(false);
-
-        // Check water tap dispensing state (check first water tap)
-        let new_dispensing_state = status.water_tap_statuses.iter()
-            .next()
-            .map(|(_, tap_status)| tap_status.is_dispensing)
-            .unwrap_or(false);
-
-        // If brewing or dispensing state changed, restart the breathing cycle
-        if new_brewing_state != self.is_brewing || new_dispensing_state != self.is_dispensing {
-            self.is_brewing = new_brewing_state;
-            self.is_dispensing = new_dispensing_state;
-            self.start_time = Instant::now();
-            defmt::info!("LED breathing state changed: brewing = {}, dispensing = {}",
-                        self.is_brewing, self.is_dispensing);
+        Effect::Blinking => {
+            if since_ms % BLINK_MS < BLINK_MS / 2 { FULL } else { 0 }
         }
-    }
-
-    /// Check if an LED update is needed (30Hz rate limiting)
-    pub fn should_update(&mut self) -> bool {
-        let now = Instant::now();
-        if now.saturating_duration_since(self.last_update).as_millis() >= LED_UPDATE_INTERVAL_MS {
-            self.last_update = now;
-            true
-        } else {
-            false
+        Effect::HoldRising { ramp_ms } => {
+            let ramp_ms = u64::from(ramp_ms.max(1));
+            (since_ms.min(ramp_ms) * u64::from(FULL) / ramp_ms) as u8
         }
-    }
-
-    /// Get elapsed time since breathing cycle start
-    fn get_elapsed_seconds(&self) -> f32 {
-        let elapsed = Instant::now().saturating_duration_since(self.start_time);
-        elapsed.as_millis() as f32 / 1000.0
-    }
-
-    /// Calculate idle breathing brightness using sine wave
-    /// Breathes slowly between 2-63 brightness over 3 seconds
-    fn calculate_idle_brightness(&self) -> u8 {
-        let elapsed_secs = self.get_elapsed_seconds();
-        let phase = elapsed_secs * 2.0 * PI / IDLE_BREATHING_PERIOD;
-
-        // Calculate breathing brightness: mid_point + amplitude * sin(phase)
-        let mid_point = (IDLE_MIN_BRIGHTNESS + IDLE_MAX_BRIGHTNESS) / 2.0;
-        let amplitude = (IDLE_MAX_BRIGHTNESS - IDLE_MIN_BRIGHTNESS) / 2.0;
-
-        let brightness = mid_point + amplitude * phase.sin();
-        brightness.max(IDLE_MIN_BRIGHTNESS).min(IDLE_MAX_BRIGHTNESS) as u8
-    }
-
-    /// Calculate brewing breathing brightness using sine wave
-    /// Breathes quickly between 192-255 brightness over 1 second
-    fn calculate_brewing_brightness(&self) -> u8 {
-        let elapsed_secs = self.get_elapsed_seconds();
-        let phase = elapsed_secs * 2.0 * PI / BREWING_BREATHING_PERIOD;
-
-        // Calculate breathing brightness: mid_point + amplitude * sin(phase)
-        let mid_point = (BREWING_MIN_BRIGHTNESS + BREWING_MAX_BRIGHTNESS) / 2.0;
-        let amplitude = (BREWING_MAX_BRIGHTNESS - BREWING_MIN_BRIGHTNESS) / 2.0;
-
-        let brightness = mid_point + amplitude * phase.sin();
-        brightness.max(BREWING_MIN_BRIGHTNESS).min(BREWING_MAX_BRIGHTNESS) as u8
-    }
-
-    /// Get LED brightness values for the current state
-    pub fn get_led_brightness_values(&self) -> [u8; NUM_LEDS] {
-        // Fixed low brightness when machine is off or in standby
-        if matches!(self.machine_mode, MachineMode::Off | MachineMode::PowerSaveStandby) {
-            return [2; NUM_LEDS];
+        Effect::HoldConfirmed => {
+            if matches!(since_ms / FLASH_MS, 0 | 2) { FULL } else { 0 }
         }
-
-        // Start with all LEDs at idle/low brightness
-        let mut brightness = [self.calculate_idle_brightness(); NUM_LEDS];
-
-        // LED 0: Intense when dispensing water
-        if self.is_dispensing {
-            brightness[0] = self.calculate_brewing_brightness();
-        }
-
-        // LED 5: Intense when brewing
-        if self.is_brewing {
-            brightness[1] = self.calculate_brewing_brightness();
-        }
-
-        brightness
-    }
-
-    /// Get LED states for the current brightness mode
-    pub fn get_led_states(&self) -> [LedState; NUM_LEDS] {
-        // All LEDs always use PWM mode (brightness controlled via PWM values)
-        [LedState::Pwm; NUM_LEDS]
     }
 }
 
-/// Embassy task for running the LED breathing controller
+/// Embassy task for the keypad's lights.
 #[embassy_executor::task]
 pub async fn led_controller_task(
     mut tlc59108: Tlc59108<I2cDevice<'static, NoopRawMutex, I2c<'static, embassy_rp::peripherals::I2C1, Async>>, embassy_time::Delay>,
-    mut status_receiver: StatusSubscriber,
     checkin: variegated_checkin::CheckinHandle,
 ) {
-    let mut led_state = LedBreathingState::new();
+    let mut receiver = BUTTON_LIGHTS
+        .receiver()
+        .expect("the button lights watch has a receiver slot for the LED task");
+    let mut lights = [ButtonLight::OFF; BUTTONS];
+    // When each light was given its effect.
+    let mut since = [0; BUTTONS];
+    let mut written = None;
 
-    defmt::info!("LED breathing controller task started");
+    defmt::info!("LED controller task started");
 
-    // Main LED animation loop
     loop {
         // Reports that the body ran, which is more than poll-liveness would say: this loop
         // shares I2C1 with the buttons and the LCD, so a wedged bus stops it here.
         checkin.good();
 
-        // Update status if available
-        if let Some(new_status) = status_receiver.try_next_message_pure() {
-            led_state.update_status(&new_status);
+        let now = Instant::now().as_millis();
+        if let Some(wanted) = receiver.try_changed() {
+            for button in 0..BUTTONS {
+                if wanted[button].effect != lights[button].effect {
+                    since[button] = now;
+                }
+            }
+            lights = wanted;
         }
 
-        // Update LEDs at 30Hz for smooth breathing animation
-        if led_state.should_update() {
-            let brightness_values = led_state.get_led_brightness_values();
-            let led_states = led_state.get_led_states();
+        let mut levels = [0; CHANNELS];
+        for (button, light) in lights.iter().enumerate() {
+            levels[channel(button)] = brightness(light.effect, now.saturating_sub(since[button]), now);
+        }
 
-            // Update all LEDs with new brightness and state values
-            match tlc59108.set_all_leds(&brightness_values, &led_states).await {
-                Ok(_) => {
-                    // Only log occasionally to avoid spam (every 30 updates = ~1 second)
-                    static mut LOG_COUNTER: u32 = 0;
-                    unsafe {
-                        LOG_COUNTER += 1;
-                        if LOG_COUNTER % 30 == 0 {
-                            if led_state.is_brewing || led_state.is_dispensing {
-                                defmt::trace!("LED breathing: brewing={}, dispensing={}, LED0={}, LED5={}",
-                                            led_state.is_brewing, led_state.is_dispensing,
-                                            brightness_values[0], brightness_values[5]);
-                            } else {
-                                defmt::trace!("LED breathing: idle mode, brightness = {}", brightness_values[0]);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    defmt::error!("Failed to update LEDs: {:?}", e);
-                }
+        // A steady light needs writing once.
+        if written != Some(levels) {
+            match tlc59108.set_all_leds(&levels, &[LedState::Pwm; CHANNELS]).await {
+                Ok(()) => written = Some(levels),
+                Err(e) => defmt::error!("Failed to update LEDs: {:?}", e),
             }
         }
 
-        // Small delay to maintain update rate
-        Timer::after(embassy_time::Duration::from_millis(LED_UPDATE_INTERVAL_MS)).await;
+        Timer::after(UPDATE_INTERVAL).await;
     }
 }

@@ -5839,6 +5839,7 @@ dependencies = [
 name = "variegated-menu-content"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "defmt 1.1.1",
  "heapless 0.9.3",
  "variegated-buttons",
@@ -5846,6 +5847,7 @@ dependencies = [
  "variegated-machine-menu",
  "variegated-menu",
  "variegated-routine-prerequisites",
+ "variegated-shot-plan",
 ]
 
 [[package]]
@@ -6077,6 +6079,7 @@ dependencies = [
  "embassy-sync 0.8.0",
  "embassy-time",
  "panic-probe",
+ "variegated-controller-types",
 ]
 
 [[package]]

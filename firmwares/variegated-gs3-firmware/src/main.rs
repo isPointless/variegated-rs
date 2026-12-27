@@ -817,7 +817,7 @@ variegated_checkin::define_checkins! {
         /// MCP23017 button matrix. Already `select`s its interrupt against a 10 ms timer, so
         /// it turns over on a cadence whether or not anyone presses anything.
         ButtonController = 13 => 1_000,
-        /// TLC59108 breathing animation, ~30 Hz. `pwm-leds`.
+        /// The keypad's lights over the TLC59108, ~30 Hz. `pwm-leds`.
         LedController = 14 => 1_000,
         /// HD44780 over the LCD expander, 10 ms loop. `character-display`.
         LcdDisplay = 15 => 1_000,
@@ -2859,6 +2859,9 @@ async fn main_task(
         create_blind_basket_hydraulic_calibration_routine(SingleGroup.as_index(), 40.0)
     ).await.unwrap();
 
+    // Buttons 1-4 always have a shot: on a new machine, and after a reset.
+    variegated_controller_lib::routine::fill_default_shots(&mut routine_repository).await;
+
     let routine_repository_ref = ROUTINE_REPOSITORY.init(Mutex::new(routine_repository));
 
     // Make routine repository reference available globally for display task (cross-core safe via CriticalSectionRawMutex)
@@ -3636,22 +3639,13 @@ async fn main_task(
     // Spawn the button controller task
     spawner.spawn(unwrap!(button_controller_task(button_expander, button_interrupt, button_command_sender, button_status_receiver, button_configuration_receiver, routine_repository_ref, schedule_store_ref, panel_origin_store_ref, panel_data_points_store_ref, MONITOR.claim(CheckinId::ButtonController), MENU_WATCH.sender(), MENU_CONFIG_WATCH.sender())));
 
-    // Create status subscriber for LED controller and spawn the task.
-    //
-    // Both gated, as with the character display: the channel has a fixed subscriber count,
-    // and holding a slot open for a task that does not exist would be a slot no one else
-    // can take.
+    // The keypad's own lights. They show what the button task publishes, so they need no status.
     #[cfg(feature = "pwm-leds")]
-    {
-        let led_status_receiver = status_channel
-            .subscriber()
-            .expect("Failed to get LED status subscriber");
-        spawner.spawn(unwrap!(led_controller_task(tlc, led_status_receiver, MONITOR.claim(CheckinId::LedController))));
-    }
+    spawner.spawn(unwrap!(led_controller_task(tlc, MONITOR.claim(CheckinId::LedController))));
 
     // The EyeSPI HMI board's button lights: an LP5813A and an LP5813B on the Qwiic bus, and
     // the broadcast address that starts both at once. No status subscriber -- the button task
-    // decides what each light shows and publishes it on `hmi_leds::BUTTON_LIGHTS`. The same
+    // decides what each light shows and publishes it on `menu::BUTTON_LIGHTS`. The same
     // check-in slot as the TLC59108's task, which this build never spawns.
     #[cfg(feature = "eyespi-hmi")]
     spawner.spawn(unwrap!(hmi_led_task(

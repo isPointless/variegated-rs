@@ -2,63 +2,24 @@
 //!
 //! This module provides a shared state model that can be used by both
 //! the LCD renderer and the graphical renderer. It determines the current
-//! display mode based on machine status and provides common formatting utilities.
+//! display mode based on machine status.
 
-use alloc::format;
-use alloc::string::{String, ToString};
-use core::time::Duration;
 use embassy_time::Instant;
 use variegated_controller_lib::routine::Routine;
 use variegated_controller_types::{MachineMode, RoutineIndex, Status, SingleGroupControllerGroups};
 use variegated_machine_menu::RoutineRows;
+use variegated_menu_content::lcd::{Lcd, ShotOutline};
+use variegated_menu_content::panel::shot_summary_showing;
 use crate::menu::MenuSnapshot;
-
-/// Duration to display post-brew summary after brewing completes (milliseconds)
-const POST_BREW_DISPLAY_DURATION_MS: u64 = 3000;
-
-/// How long the dose popup stays up.
-const DOSE_POPUP_DURATION_MS: u64 = 5000;
 
 /// Which screen is showing. Shared with the panel host, which reads input against the same
 /// screens -- see `variegated_menu_content::panel::DisplayMode`.
 pub use variegated_menu_content::panel::DisplayMode;
 
-/// Something the machine is doing that is worth putting a box on the screen for.
-///
-/// Brewing is not here: it has a whole [`DisplayMode`] of its own, with numbers a box would
-/// cover. This is for the two operations that had no feedback at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActivityOverlay {
-    /// The water tap is running.
-    HotWater,
-    /// The steam valve is open.
-    Steaming,
-}
-
-impl ActivityOverlay {
-    /// The one line the overlay draws.
-    ///
-    /// Short on purpose: the character LCD has 16 columns, and the TFT's band is one line.
-    /// ASCII on purpose too -- every face in this firmware covers 32..127.
-    ///
-    /// Both panels draw this one, rather than each carrying its own two words: they announce
-    /// the same two things and must not drift into calling them differently.
-    pub fn label(self) -> &'static str {
-        match self {
-            ActivityOverlay::HotWater => "Hot Water",
-            ActivityOverlay::Steaming => "Steaming",
-        }
-    }
-}
-
 /// Shared display state tracker
 pub struct DisplayState {
     /// Current system status
     pub status: Status,
-    /// Last completed brew time for standby display
-    pub last_brew_time: Option<Duration>,
-    /// Track previous brewing state to detect transitions
-    was_brewing: bool,
     /// Last display update time for rate limiting
     ///
     /// Read only by `should_update`, which only the character LCD task calls -- the TFT
@@ -95,16 +56,6 @@ pub struct DisplayState {
     /// from "not fetched", and `menu_pending_fetch` would then ask again on every frame --
     /// re-taking the repository lock in a render loop, forever.
     pub menu_routine: Option<(RoutineIndex, Option<Routine>)>,
-    /// The dose on the pending annotations as of the previous status.
-    previous_dose_weight: Option<f32>,
-    /// Whether any status has been seen yet.
-    ///
-    /// Without it the first status after boot -- which carries whatever the controller was
-    /// already holding -- reads as a fresh capture and pops for a dose tagged before this task
-    /// existed.
-    dose_tracking_initialized: bool,
-    /// When the dose popup expires, if one is up.
-    dose_popup_until: Option<Instant>,
     /// What the menu reads out of `Configuration`, and the associations it lists.
     ///
     /// This task subscribes to the configuration channel purely for these. Until the
@@ -140,16 +91,11 @@ impl DisplayState {
     pub fn new() -> Self {
         Self {
             status: Status::default(),
-            last_brew_time: None,
-            was_brewing: false,
             last_update: Instant::now(),
             menu: MenuSnapshot::default(),
             menu_routines: None,
             machine_definition: None,
             menu_routine: None,
-            previous_dose_weight: None,
-            dose_tracking_initialized: false,
-            dose_popup_until: None,
             menu_config: None,
             panel_origin: variegated_controller_types::panel::PanelOrigin::DEFAULT,
             panel_data_points: variegated_controller_types::panel::PanelDataPoints::DEFAULT,
@@ -238,14 +184,31 @@ impl DisplayState {
         // republish, which on an unchanged machine is never.
     }
 
-    /// Whether the dose popup is on screen right now.
-    pub fn dose_popup_active(&self) -> bool {
-        self.dose_popup_until.map(|until| Instant::now() < until).unwrap_or(false)
+    /// Everything the menu's value column needs, for this frame.
+    pub fn menu_context(&self) -> crate::menu::MenuContext {
+        crate::menu::MenuContext::from_status(
+            &self.status,
+            self.menu.wifi_pending,
+            self.menu_config(),
+            self.panel_origin,
+            crate::menu::PANEL_ORIGIN_MAX,
+            self.panel_data_points,
+            self.menu.service_action,
+        )
     }
 
-    /// The dose it is showing.
-    pub fn dose_popup_weight(&self) -> Option<f32> {
-        self.previous_dose_weight
+    /// The 16x2 screens for this moment. The colour display takes from the same ones what it has
+    /// no screen of its own for, so the two can't say different things.
+    pub fn lcd(&self, shot: ShotOutline, now_ms: u64) -> Lcd<'_> {
+        Lcd {
+            status: &self.status,
+            panel: &self.menu,
+            data: self.menu_data(),
+            ctx: self.menu_context(),
+            profile: &crate::menu::PANEL,
+            shot,
+            now_ms,
+        }
     }
 
     /// A refusal that should still be on screen.
@@ -253,8 +216,7 @@ impl DisplayState {
     /// **The deadline comes from the button task and is compared here**, which is why nothing
     /// takes this down: the notice rides on `MenuSnapshot` and stays there after it expires,
     /// so a second publish would be needed to clear it and there is nothing to publish. Each
-    /// display simply stops drawing it, exactly as `dose_popup_active` decides for itself
-    /// whether the popup is still up.
+    /// display simply stops drawing it.
     ///
     /// Both tasks read the same `Instant` from the same clock, so the two panels take it down
     /// together.
@@ -262,41 +224,8 @@ impl DisplayState {
         self.menu.notice.filter(|notice| notice.is_showing(Instant::now().as_millis()))
     }
 
-    /// What the machine is doing right now, if it is worth an overlay.
-    ///
-    /// Read straight out of the live `Status` each frame rather than edge-detected the way
-    /// the dose popup is: this has a duration of its own -- it is up exactly as long as the
-    /// tap or the valve is -- where a dose capture is an instant and needs a timer to be
-    /// visible at all.
-    ///
-    /// Suppressed while brewing or running a routine, exactly as the provisioning banner and
-    /// the provisioning rows suppress themselves, and for the same reason: the box lands on
-    /// the extraction numbers, and those are what the user is standing there watching. The
-    /// tap can no longer run during a brew at all, so in practice this is the steam-during-a-
-    /// shot case, which is the normal way to use a dual boiler.
-    pub fn activity_overlay(&self) -> Option<ActivityOverlay> {
-        match self.get_display_mode() {
-            DisplayMode::Brewing | DisplayMode::RoutineExecution => return None,
-            _ => {}
-        }
-
-        // Water first: the two are mutually exclusive by interlock in the direction that
-        // matters, but steam can still be opened on top of a running tap, and one box holds
-        // one label.
-        if self.status.any_water_tap_dispensing() {
-            Some(ActivityOverlay::HotWater)
-        } else if self.status.any_steam_wand_steaming() {
-            Some(ActivityOverlay::Steaming)
-        } else {
-            None
-        }
-    }
-
-    /// Check if an update is needed (1Hz rate limiting)
-    ///
-    /// The five `format_*` helpers below and this one are the character LCD's; the TFT
-    /// renderer formats its own values and paces itself. See the note on `last_update`
-    /// for why these are `cfg_attr`-silenced rather than deleted or bare-`allow`ed.
+    /// Whether the character display is due for a frame: ten times a second. The colour display
+    /// paces itself.
     #[cfg_attr(not(feature = "character-display"), allow(dead_code))]
     pub fn should_update(&mut self) -> bool {
         let now = Instant::now();
@@ -308,55 +237,16 @@ impl DisplayState {
         }
     }
 
-    /// Update status and capture state transitions
+    /// Take a new status.
     pub fn update_status(&mut self, new_status: Status) {
-        // Check for brewing state transition to capture last brew time
-        let current_brewing = self.is_currently_brewing(&new_status);
-        if self.was_brewing && !current_brewing {
-            // Brewing just stopped, capture the brew time
-            if let Some(group_status) = new_status.get_group_status(SingleGroupControllerGroups::SingleGroup.as_index()) {
-                self.last_brew_time = group_status.current_brew.as_ref().map(|b| b.brew_time);
-            }
-        }
-        self.was_brewing = current_brewing;
-
-        let new_dose = new_status.pending_shot_annotations.dose_weight();
-        if !self.dose_tracking_initialized {
-            self.dose_tracking_initialized = true;
-        } else if let Some(grams) = new_dose {
-            // Only a transition *to* a value, and only to a different one. `Some -> None` is the
-            // post-shot clear (dual_boiler_single_group.rs:2806) and is not a capture; `Some(v) ->
-            // Some(v)` is the same dose re-reported by the next status and is not one either.
-            // `is_finite` because NaN never compares equal to itself, and a NaN dose would otherwise
-            // re-arm this on every single status, forever.
-            if grams.is_finite() && self.previous_dose_weight != Some(grams) {
-                self.dose_popup_until = Some(
-                    Instant::now() + embassy_time::Duration::from_millis(DOSE_POPUP_DURATION_MS),
-                );
-            }
-        }
-        self.previous_dose_weight = new_dose;
-
         self.status = new_status;
     }
 
-    /// Check if the machine is currently brewing
-    pub fn is_currently_brewing(&self, status: &Status) -> bool {
-        status.get_group_status(SingleGroupControllerGroups::SingleGroup.as_index())
-            .map(|group| group.is_brewing)
-            .unwrap_or(false)
-    }
-
-    /// Check if we're in the post-brew display window (within 3 seconds after brew stopped)
-    pub fn is_in_post_brew_window(&self) -> bool {
-        if let Some(group_status) = self.status.get_group_status(SingleGroupControllerGroups::SingleGroup.as_index()) {
-            if let Some(previous_brew) = &group_status.previous_brew {
-                let now_millis = Instant::now().as_millis();
-                let elapsed_since_stop = now_millis.saturating_sub(previous_brew.stopped_at_millis);
-                return elapsed_since_stop < POST_BREW_DISPLAY_DURATION_MS;
-            }
-        }
-        false
+    /// Whether a shot is running.
+    fn is_brewing(&self) -> bool {
+        self.status
+            .get_group_status(SingleGroupControllerGroups::SingleGroup.as_index())
+            .is_some_and(|group| group.is_brewing)
     }
 
     /// Determine the current display mode based on machine status
@@ -375,88 +265,17 @@ impl DisplayState {
             return DisplayMode::RoutineExecution;
         }
 
-        // Check for post-brew display window
-        if self.is_in_post_brew_window() {
-            return DisplayMode::PostBrew;
+        if self.is_brewing() {
+            return DisplayMode::Brewing;
         }
 
-        // Check if currently brewing
-        if self.is_currently_brewing(&self.status) {
-            return DisplayMode::Brewing;
+        // The finished shot: ten seconds, or until a button is pressed.
+        if shot_summary_showing(&self.status, self.menu.last_press_ms, Instant::now().as_millis()) {
+            return DisplayMode::PostBrew;
         }
 
         // Default to idle
         DisplayMode::Idle
-    }
-
-    /// Format temperature as "XXX.XC" (6 chars)
-    #[cfg_attr(not(feature = "character-display"), allow(dead_code))]
-    pub fn format_temperature(&self, temp: Option<f32>) -> String {
-        match temp {
-            Some(t) => format!("{:5.1}C", t),
-            None => "-----C".to_string(),
-        }
-    }
-
-    /// Format pressure as "X.Xb" (4 chars)
-    #[cfg_attr(not(feature = "character-display"), allow(dead_code))]
-    pub fn format_pressure(&self, pressure: Option<f32>) -> String {
-        match pressure {
-            Some(p) => format!("{:3.1}b", p),
-            None => "---b".to_string(),
-        }
-    }
-
-    /// Format flow rate as "X.Xml/s" (7 chars)
-    #[cfg_attr(not(feature = "character-display"), allow(dead_code))]
-    pub fn format_flow_rate(&self, flow: Option<f32>) -> String {
-        match flow {
-            Some(f) => format!("{:3.1}ml/s", f),
-            None => "---ml/s".to_string(),
-        }
-    }
-
-    /// Format weight as "XX.Xg" (5 chars)
-    #[cfg_attr(not(feature = "character-display"), allow(dead_code))]
-    pub fn format_weight(&self, weight: Option<f32>) -> String {
-        match weight {
-            Some(w) => format!("{:4.1}g", w),
-            None => "----g".to_string(),
-        }
-    }
-
-    /// Format brew time as seconds "XXs" (3 chars max)
-    #[cfg_attr(not(feature = "character-display"), allow(dead_code))]
-    pub fn format_brew_time(&self, brew_time: Option<Duration>) -> String {
-        match brew_time {
-            Some(duration) => {
-                let secs = duration.as_millis() as f32 / 1000.0;
-                if secs < 100.0 {
-                    format!("{:.1}s", secs)
-                } else {
-                    "99s".to_string() // Cap at 99s for display
-                }
-            }
-            None => "0s".to_string(),
-        }
-    }
-
-    /// Format tank level as "T0" (empty) or "T1" (non-empty) (2 chars)
-    ///
-    /// The character LCD's, like the five `format_*` above it: the TFT draws the tank as one
-    /// of the status strip's five marks.
-    #[cfg_attr(not(feature = "character-display"), allow(dead_code))]
-    pub fn format_tank_level(&self) -> String {
-        // Check the first available tank
-        if let Some((_, tank_status)) = self.status.tank_statuses.iter().next() {
-            match tank_status.water_level {
-                Some(level) if level > 0 => "T1".to_string(),
-                Some(_) => "T0".to_string(), // 0% water level
-                None => "T?".to_string(), // No sensor data
-            }
-        } else {
-            "T?".to_string() // No tank configured
-        }
     }
 }
 

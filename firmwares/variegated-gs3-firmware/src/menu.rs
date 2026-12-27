@@ -9,7 +9,7 @@
 //!
 //! - **The `Watch` aliases and [`MenuConfigSnapshot`]**, which carry embassy-sync and name this
 //!   firmware's own mutex and receiver count.
-//! - **This panel's wording** for a refusal: the TFT's line and the LCD's two rows.
+//! - **This panel's wording** for a refusal: the TFT's line.
 //! - **[`PANEL_ORIGIN_MAX`]**, from the crate that owns this panel's geometry.
 //!
 //! The re-exports below exist so the button task and both renderers keep saying `crate::menu::`.
@@ -19,8 +19,6 @@
 // Naming them means that collision is a compile error, and it says which half of
 // `crate::menu::` is this machine's and which is borrowed.
 pub use variegated_menu_content::service::{service_readouts, LevelState};
-#[cfg(feature = "character-display")]
-pub use variegated_menu_content::service::lcd_readout_row;
 pub use variegated_menu_content::tree::{
     pending_fetch, EditorState, MenuConfig, MenuContext, MenuData, MenuFetch, MenuId, MenuKind,
     MenuValue, LIST_FUNCTION_ROUTINES, MENU_VISIBLE_ROWS,
@@ -63,18 +61,27 @@ const _: () = {
 /// resolver 2 would unify a per-machine feature across both binaries. See
 /// `variegated-menu-content`'s crate docs.
 ///
-/// The GS3's profile, with the two fields that depend on what this build has fitted: the
-/// EyeSPI HMI board's button lights, and the carrier's on-board button driving a PWM steam
+/// The GS3's profile, with the two fields that depend on what this build has fitted: lights in
+/// the buttons, on the EyeSPI HMI board or on the original keypad (`pwm-leds`), and the carrier's on-board button driving a PWM steam
 /// valve. The features are this firmware's, so reading them here unifies nothing.
 ///
 /// The on-board button is bit 7 of the carrier's button expander, which an `eyespi-hmi` build
 /// never reads. So a PWM valve under the HMI board has no button, and is driven by commands
 /// alone; the valve itself does not depend on the panel.
 pub(crate) const PANEL: variegated_menu_content::MenuProfile = variegated_menu_content::MenuProfile {
-    button_lights: cfg!(feature = "eyespi-hmi"),
+    button_lights: cfg!(any(feature = "eyespi-hmi", feature = "pwm-leds")),
     steam_valve_button: cfg!(all(feature = "pwm-steam-valve", not(feature = "eyespi-hmi"))),
     ..variegated_menu_content::MenuProfile::GS3
 };
+
+/// What each button's light shows. The button task publishes it when it changes, and whichever
+/// lights this build has draw it.
+#[cfg(any(feature = "eyespi-hmi", feature = "pwm-leds"))]
+pub static BUTTON_LIGHTS: embassy_sync::watch::Watch<
+    variegated_hal::SyncSendRawMutex,
+    [variegated_menu_content::panel::lights::ButtonLight; variegated_menu_content::panel::lights::BUTTONS],
+    1,
+> = embassy_sync::watch::Watch::new();
 
 /// What the button task publishes for the displays to draw: the panel host's snapshot.
 ///
@@ -88,9 +95,8 @@ pub use variegated_menu_content::panel::Notice;
 
 /// The line the graphical panel draws. Uppercase, like every word on that panel.
 ///
-/// Here rather than on [`RefusalReason`] because it is this panel's wording: the character LCD
-/// below needs different strings for the same refusal, and a shared crate should not be
-/// choosing between them.
+/// Only over a running shot: everywhere else that panel shows the character display's two lines,
+/// which are `variegated_menu_content::lcd::refusal_text`.
 pub const fn notice_panel_line(refusal: RefusalReason) -> &'static str {
     match refusal {
         RefusalReason::NoReading => "NO SCALE",
@@ -101,27 +107,7 @@ pub const fn notice_panel_line(refusal: RefusalReason) -> &'static str {
         RefusalReason::Busy => "MACHINE BUSY",
         RefusalReason::NoScale => "NO SCALE FOR THIS SHOT",
         RefusalReason::MadeOnWeb => "ONLY ON THE WEB PAGE",
-    }
-}
-
-/// The two rows the character LCD takes over with. Sixteen columns each, exactly.
-///
-/// Gated on the feature that builds the only renderer which draws it, rather than carrying an
-/// `allow(dead_code)`: the narrower gate is what keeps a genuine regression reportable in the
-/// builds that *do* compile it. The same reason `display::mod` gates the renderer itself.
-#[cfg(feature = "character-display")]
-pub const fn notice_lcd_rows(refusal: RefusalReason) -> (&'static str, &'static str) {
-    match refusal {
-        RefusalReason::NoReading => ("DOSE REFUSED    ", "NO SCALE        "),
-        RefusalReason::NothingOnScale => ("DOSE REFUSED    ", "NOTHING ON SCALE"),
-        // "Water" rather than "brew": one string covers a brew, a routine and a tap pull, and
-        // naming the wrong one of the three would be worse than naming none. Sixteen columns
-        // each, hand-counted like their neighbours -- the padding is the contract, because
-        // `pad_or_truncate_to_16` cuts from the right and would eat the row rather than fail.
-        RefusalReason::TankEmpty => ("WATER REFUSED   ", "TANK EMPTY      "),
-        RefusalReason::Busy => ("NOT NOW         ", "MACHINE BUSY    "),
-        RefusalReason::NoScale => ("SHOT REFUSED    ", "NO SCALE        "),
-        RefusalReason::MadeOnWeb => ("SHOT MADE ON WEB", "EDIT IT THERE   "),
+        RefusalReason::ClockIsAutomatic => "CLOCK IS SET BY THE INTERNET",
     }
 }
 

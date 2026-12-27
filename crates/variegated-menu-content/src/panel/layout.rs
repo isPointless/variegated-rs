@@ -9,28 +9,31 @@
 //!
 //! # The GS3
 //!
-//! | Screen | 1 | 2 | 3 | 4 | 5 | 6 | `{5,3}` |
+//! | Screen | 1 | 2 | 3 | 4 | 5 (FN) | 6 | 5+3 |
 //! |---|---|---|---|---|---|---|---|
-//! | **Idle** | Routine 0 | Routine 1 | Routine 2 | Routine 3 | Brew | Water | Power |
-//! | **Brewing** | `-` target | `+` target | Select = next mode | Return = stop | stop | -- | -- |
-//! | **Routine running** | `-` | `+` | Select = take over | Return = cancel | -- | -- | -- |
-//! | **Standby / Off** | `-` | `+` | Select | Return | -- | -- | Power |
-//! | **Menu open** | `-` | `+` | Select | Return | -- | -- | -- |
+//! | **Off** | -- | -- | On | -- | -- | -- | On |
+//! | **Idle** | Shot 1 | Shot 2 | Shot 3 | Shot 4 | Free brew | Hot water | Off |
+//! | **Free brew** | `-` target | `+` target | next value | stop | stop | -- | -- |
+//! | **Button shot, teach, hot water, drain, backflush** | stop | stop | stop | stop | stop | stop | stop |
+//! | **Any other routine** | stop | stop | take over | stop | stop | stop | stop |
+//! | **Menu** | `-` | `+` | Select | Return | -- | -- | -- |
 //!
-//! The idle screen is the one that gives the buttons **hardware-only** meanings: a dial cannot
-//! start a shot by being turned, because it speaks the vocabulary and the vocabulary has no
-//! "run routine 0". Every other screen maps buttons 1-4 into that vocabulary and lets
-//! [`super::screen::screen_action`] decide. Button 5 stopping a brew is the one hardware-only
-//! meaning elsewhere: the button that started it stops it.
+//! The screens in [`super::front`] have keys of their own, in the same places: 1 and 2 change, 3
+//! goes on, 4 goes back, FN is done.
 //!
-//! `{5,3}` is the only power control, and it is inert while a shot runs -- stop it first.
-//! Dispatch is on **exact** sets, so a chord is never a superset match.
+//! The button that started something stops it the moment it goes down; the others when they come
+//! up again. Neither starts anything new. Dispatch is on **exact** sets, so a combination is never
+//! mistaken for one of its buttons.
 //!
 //! | Hold | Where | Does |
 //! |---|---|---|
-//! | 5, 1.5 s | menu closed | open the menu (refused while busy) |
+//! | 5, 1.5 s | menu closed, nothing running | the Teach screen; 5 again goes on to the menu |
+//! | 5+6, 2.5 s | idle or off | empty the steam boiler |
+//! | 5+1, no hold | idle | backflush |
+//! | 1-4, 0.5 s | Teach | edit that button's shot |
 //! | 6, 3 s | idle screen only | tag the dose from the group scale |
 //! | 3, 1.5 s | menu open | run the selected routine, skipping its parameters |
+//! | 3, 5 s | the reset screen | erase everything stored |
 //! | 4, 1.5 s | the button test | leave it |
 
 use variegated_buttons::ButtonSet;
@@ -81,6 +84,10 @@ pub enum PanelHold {
     RunSelectedRoutine,
     /// Leave the button test.
     LeaveButtonTest,
+    /// Empty the steam boiler.
+    Drain,
+    /// Erase everything stored.
+    Reset,
 }
 
 impl PanelHold {
@@ -94,6 +101,9 @@ impl PanelHold {
     /// not correctable from the panel.
     pub const fn hold_ms(self) -> u64 {
         match self {
+            // Both let go of something that can't be taken back.
+            PanelHold::Reset => 5000,
+            PanelHold::Drain => 2500,
             PanelHold::TagDose => 3000,
             PanelHold::OpenMenu | PanelHold::RunSelectedRoutine | PanelHold::LeaveButtonTest => 1500,
         }
@@ -108,7 +118,11 @@ const ROUTINE_3: ButtonSet = ButtonSet::from_bits(1 << 3);
 const BREW: ButtonSet = ButtonSet::from_bits(1 << BREW_BUTTON);
 const WATER: ButtonSet = ButtonSet::from_bits(1 << WATER_BUTTON);
 /// Buttons 5 and 3 together: the only way to wake or sleep the machine from the panel.
-const POWER: ButtonSet = ButtonSet::from_bits((1 << BREW_BUTTON) | (1 << 2));
+pub(super) const POWER: ButtonSet = ButtonSet::from_bits((1 << BREW_BUTTON) | (1 << 2));
+/// Buttons 5 and 1: backflush.
+pub(super) const BACKFLUSH: ButtonSet = ButtonSet::from_bits((1 << BREW_BUTTON) | 1);
+/// Buttons 5 and 6: empty the steam boiler.
+pub(super) const DRAIN: ButtonSet = ButtonSet::from_bits((1 << BREW_BUTTON) | (1 << WATER_BUTTON));
 /// The carrier's on-board button, bit 7.
 const ON_BOARD: ButtonSet = ButtonSet::from_bits(1 << 7);
 
@@ -169,9 +183,13 @@ impl PanelLayout {
                 _ => logical_or_inert(buttons),
             },
             // A routine drives the brew itself, so button 5 is not its stop -- Return is.
-            DisplayMode::RoutineExecution | DisplayMode::PowerSaveStandby | DisplayMode::Off => {
-                logical_or_inert(buttons)
-            }
+            DisplayMode::RoutineExecution => logical_or_inert(buttons),
+            // One button to switch on. 3 is a shot button once the machine is on, which is why
+            // switching off still takes two.
+            DisplayMode::PowerSaveStandby | DisplayMode::Off => match buttons {
+                ROUTINE_2 => PanelMeaning::TogglePower,
+                _ => logical_or_inert(buttons),
+            },
         }
     }
 
@@ -195,11 +213,15 @@ impl PanelLayout {
         match self {
             PanelLayout::Gs3 => match menu {
                 Some(MenuId::ButtonTest) if buttons == ROUTINE_3 => Some(PanelHold::LeaveButtonTest),
+                Some(MenuId::ResetToDefaults) if buttons == ROUTINE_2 => Some(PanelHold::Reset),
                 // Button 3 is the one that selects: hold what you would have pressed, and skip
                 // the parameter screen. A meaning the menu has, not a hole in its capture.
                 Some(_) if buttons == ROUTINE_2 => Some(PanelHold::RunSelectedRoutine),
                 Some(_) => None,
                 None if buttons == BREW => Some(PanelHold::OpenMenu),
+                None if buttons == DRAIN && matches!(screen, DisplayMode::Idle | DisplayMode::Off) => {
+                    Some(PanelHold::Drain)
+                }
                 // The dose belongs to the idle screen: a three-second hold that silently
                 // replaces a dose does not belong behind a menu or on a machine mid-shot.
                 None if buttons == WATER && screen == DisplayMode::Idle => Some(PanelHold::TagDose),
@@ -208,12 +230,21 @@ impl PanelLayout {
         }
     }
 
+    /// Every button a hold needs, to notice that one of them was let go.
+    pub fn hold_buttons(self, hold: PanelHold) -> ButtonSet {
+        match hold {
+            PanelHold::Drain => DRAIN,
+            hold => ButtonSet::from_bits(1 << self.hold_button(hold)),
+        }
+    }
+
     /// The panel button a hold is on, for its light.
     pub fn hold_button(self, hold: PanelHold) -> usize {
         match (self, hold) {
             (PanelLayout::Gs3, PanelHold::OpenMenu) => BREW_BUTTON,
             (PanelLayout::Gs3, PanelHold::TagDose) => WATER_BUTTON,
-            (PanelLayout::Gs3, PanelHold::RunSelectedRoutine) => 2,
+            (PanelLayout::Gs3, PanelHold::Drain) => WATER_BUTTON,
+            (PanelLayout::Gs3, PanelHold::RunSelectedRoutine | PanelHold::Reset) => 2,
             (PanelLayout::Gs3, PanelHold::LeaveButtonTest) => 3,
         }
     }

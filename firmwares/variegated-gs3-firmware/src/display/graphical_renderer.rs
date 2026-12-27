@@ -33,6 +33,8 @@ use embassy_time::Instant;
 use crate::display::view;
 use crate::display_state::DisplayState;
 use crate::menu::{self, MENU_VISIBLE_ROWS, MenuContext, MenuId, MenuValue};
+use variegated_menu_content::lcd::{LcdRows, ShotOutline};
+use variegated_menu_content::panel::Message;
 use variegated_menu_content::view::EditorView;
 
 // The visible window's *size*, which is fixed. Where it sits is not: it is trimmed from the
@@ -175,7 +177,8 @@ impl GraphicalDisplayState {
             return display.clear(if lit { palette::INK } else { palette::SURFACE });
         }
 
-        if self.shared_state.menu.state.is_open() {
+        // A warning's second, a refusal or a question goes in front of the menu too.
+        if self.shared_state.menu.state.is_open() && self.card().is_none() {
             instrumented_section!("Clear Display", {
                 display.clear(palette::SURFACE).ok();
             });
@@ -191,6 +194,16 @@ impl GraphicalDisplayState {
         instrumented_section!("Panel", {
             variegated_gs3_panel::render(&frame, self.window(), display)
         })
+    }
+
+    /// The character display's two lines, when they are something this panel has no screen for.
+    /// The dose is the exception: it has a band.
+    pub fn card(&self) -> Option<LcdRows> {
+        if matches!(self.shared_state.menu.message, Some(Message::Dose(_))) {
+            return None;
+        }
+        // The outline is only for the shot's own screen, which is never a card.
+        self.shared_state.lcd(ShotOutline::default(), Instant::now().as_millis()).card()
     }
 
     /// Where the panel's content sits inside the bezel's aperture.
@@ -240,7 +253,9 @@ impl GraphicalDisplayState {
     /// the previous one to find what to send, and that comparison is 143 KB whether or not
     /// anything moved.
     pub fn redraw_period_ms(&self) -> u32 {
-        if self.shared_state.menu.state.is_open() || self.identify_until.is_some() {
+        // A warning shows for one second in six, which the slowest state would miss.
+        let warning = !self.shared_state.status.operation.warnings.is_empty();
+        if self.shared_state.menu.state.is_open() || self.identify_until.is_some() || warning {
             // A menu moves when a button is pressed and an identify flash is a 4 Hz square
             // wave; neither is a value window this crate can pace.
             return 100;
@@ -329,15 +344,7 @@ impl GraphicalDisplayState {
         // bounded an editor the button task owns. That stopped being true once Settings grew
         // rows whose *value* comes from `Configuration` -- brew mode, its target, both
         // ceilings -- which is why this task now subscribes to that channel too.
-        let ctx = MenuContext::from_status(
-            &self.shared_state.status,
-            self.shared_state.menu.wifi_pending,
-            self.shared_state.menu_config(),
-            self.shared_state.panel_origin(),
-            crate::menu::PANEL_ORIGIN_MAX,
-            self.shared_state.panel_data_points(),
-            self.shared_state.menu.service_action,
-        );
+        let ctx = self.shared_state.menu_context();
         let ssid = MenuContext::wifi_ssid(&self.shared_state.status);
 
         // A list with no rows -- a machine with nothing paired opening Bluetooth, which is

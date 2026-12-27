@@ -67,6 +67,16 @@ impl ButtonSet {
         self.0 == 0
     }
 
+    /// Whether every button of `other` is in this set.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The buttons that are not in `other`.
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     /// Every button in either set.
     const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -270,6 +280,14 @@ impl ButtonEventRecognizer {
                 None
             }
         }
+    }
+
+    /// Which buttons are down now, bounce taken out.
+    ///
+    /// For a panel that has to act the moment a finger lands -- stopping a shot -- instead of
+    /// when the gesture is complete. Up to date after each [`Self::update`].
+    pub const fn down(&self) -> ButtonSet {
+        self.stable
     }
 
     /// The set accumulated so far in this gesture, for the join test above.

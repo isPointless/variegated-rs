@@ -42,6 +42,9 @@ fn menus(shape: &Shape) -> AllocVec<MenuId> {
         MenuId::EditPanelOriginY,
         MenuId::Water,
         MenuId::Service,
+        MenuId::Advanced,
+        MenuId::SaveScale,
+        MenuId::ResetToDefaults,
     ]);
     for action in ServiceAction::ALL {
         out.push(MenuId::ServiceScreen(action));

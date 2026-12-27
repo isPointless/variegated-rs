@@ -45,6 +45,7 @@ extern crate std;
 mod tests;
 
 pub mod capabilities;
+pub mod lcd;
 pub mod machine;
 pub mod panel;
 pub mod profile;

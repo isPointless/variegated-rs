@@ -720,7 +720,7 @@ mod tests {
             "Europe/Stockholm is what the shipped filter names, and it did not resolve"
         );
 
-        for outside in ["Europe/London", "America/New_York", "Asia/Tokyo"] {
+        for outside in ["America/Bogota", "Asia/Vladivostok", "Antarctica/Troll"] {
             assert!(
                 TimeZoneWrapper::from_iana_name(outside).is_none(),
                 "{outside} resolved -- the timezone filter is wider than the config says"
@@ -736,6 +736,15 @@ mod tests {
             TimeZoneWrapper::from_iana_name("Europe/Berlin").is_some(),
             "Europe/Berlin no longer arrives as Stockholm's link target; the comment above is stale"
         );
+    }
+
+    /// Every zone somebody can pick on the panel has to be one this firmware knows.
+    #[cfg(feature = "named-timezones")]
+    #[test]
+    fn the_filter_covers_every_zone_the_panel_offers() {
+        for zone in variegated_controller_types::PANEL_TIMEZONES {
+            assert!(TimeZoneWrapper::from_iana_name(zone).is_some(), "{zone} is not in the firmware");
+        }
     }
 
     /// A named zone must carry its DST rules, not merely its name.

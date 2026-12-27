@@ -27,7 +27,7 @@ use variegated_controller_types::{
 };
 use variegated_gs3_panel::slots::{Annotation, DataPoint, DataPointMask, Offer, Role};
 use variegated_gs3_panel::view::{
-    Clock, Command, ExitView, FreeBrewView, HourMinute, IdleView, MarkState, NextEvent, OffView,
+    Card, Clock, Command, ExitView, FreeBrewView, HourMinute, IdleView, Line, MarkState, NextEvent, OffView,
     Outcome, Overlay, PanelView, PostView, Quantity, RoutineView, StateView, StepView,
 };
 use variegated_machine_menu::{schedule_action_summary, ScheduleActionKind};
@@ -35,6 +35,7 @@ use variegated_timekeeping::DateTimeInZone;
 
 use crate::display::graphical_renderer::GraphicalDisplayState;
 use crate::display_state::DisplayMode;
+use variegated_menu_content::panel::Message;
 
 /// The owned text a [`PanelView`] borrows.
 ///
@@ -65,6 +66,8 @@ pub struct Scratch {
     pub wait_minutes: Option<u32>,
     /// Which day the next scheduled event falls on.
     pub day: &'static str,
+    /// The two lines that have the screen now, if any do. The character display's own.
+    pub card: Option<[String; 2]>,
 }
 
 impl Scratch {
@@ -78,6 +81,8 @@ impl Scratch {
         self.offers.clear();
         self.wait_minutes = None;
         self.day = "";
+
+        self.card = state.card().map(|frame| [frame.row(0), frame.row(1)]);
 
         self.fill_offers(state);
 
@@ -508,6 +513,16 @@ pub fn panel_view<'a>(
 
     let mode = state.shared_state.get_display_mode();
 
+    // Whatever this panel has no screen of its own for has the character display's two lines.
+    if let Some([title, text]) = &scratch.card {
+        return PanelView {
+            marks: marks(state),
+            state: StateView::Card(Card { title: Line::of(title), text: Line::of(text) }),
+            // They already say what an overlay would.
+            overlay: None,
+        };
+    }
+
     let state_view = match mode {
         // Standby reuses the off panel with its own word. The two are different states and
         // the panel says so, but they answer the same question -- when will this be on --
@@ -771,32 +786,11 @@ fn overlay(state: &GraphicalDisplayState, mode: DisplayMode) -> Option<Overlay<'
         }
     }
 
-    // A refused gesture, above the dose popup it replaces. The two are the two outcomes of one
-    // hold and cannot both be live: a refusal means nothing was stored, so no dose edge fired.
-    // Ranked first anyway, because if that ever stops being true the operator should see the
-    // reason rather than a stale confirmation.
-    //
-    // Not suppressed during a shot, for the dose popup's reason below.
+    // A refused gesture. Outside a shot it is a card and doesn't get here; during one it takes a
+    // band and leaves the numbers readable.
     if let Some(notice) = state.shared_state.active_notice() {
         return Some(Overlay::Refused {
             line: crate::menu::notice_panel_line(notice.refusal),
-        });
-    }
-
-    // The dose popup is not suppressed during a shot, unlike the two below. Long-press 6 is
-    // not gated on brewing, and withholding feedback for an action the user just took is
-    // worse than briefly covering the shot numbers.
-    if state.shared_state.dose_popup_active()
-        && let Some(grams) = state.shared_state.dose_popup_weight()
-    {
-        return Some(Overlay::Dose { grams });
-    }
-
-    if let Some(activity) = state.shared_state.activity_overlay() {
-        return Some(Overlay::Activity {
-            // `ActivityOverlay::label`, not a copy of its two words: both panels announce the
-            // same two things and must not drift into calling them differently.
-            label: activity.label(),
         });
     }
 
@@ -804,6 +798,16 @@ fn overlay(state: &GraphicalDisplayState, mode: DisplayMode) -> Option<Overlay<'
     // cover, and the window cannot be *opened* while brewing -- only be open already.
     if matches!(mode, DisplayMode::Brewing | DisplayMode::RoutineExecution) {
         return None;
+    }
+
+    // The dose just captured. Its own band rather than a card, because it is a number to check.
+    if let Some(Message::Dose(grams)) = state.shared_state.menu.message {
+        return Some(Overlay::Dose { grams });
+    }
+
+    // Hot water has a card. Steam lies under your hand, so it gets a word and no more.
+    if state.shared_state.status.any_steam_wand_steaming() {
+        return Some(Overlay::Activity { label: "Steaming" });
     }
 
     // Staleness first, for the reason the network mark checks it: `comms_status` is a latch,

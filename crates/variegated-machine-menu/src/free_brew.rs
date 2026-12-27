@@ -88,6 +88,17 @@ pub fn free_brew_bounds(mode: GroupBrewControlMode) -> Option<(f32, f32, f32)> {
     }
 }
 
+/// The lowest target worth setting in a mode: the pump doesn't turn reliably below 10%, and the
+/// other two would ask for next to nothing.
+pub fn lowest_target(mode: GroupBrewControlMode) -> f32 {
+    match mode {
+        GroupBrewControlMode::FixedDutyCycle => 10.0,
+        GroupBrewControlMode::Pressure => 0.5,
+        GroupBrewControlMode::GroupFlowRate => 0.4,
+        _ => 0.0,
+    }
+}
+
 /// The measured value each free-brew mode's loop actually reads.
 ///
 /// A projection of [`GroupStatus`] rather than the whole thing, because the GS3's button task
@@ -238,6 +249,16 @@ impl FreeBrewState {
             adjustable.decrease();
         }
         self.set_value(adjustable.value());
+    }
+
+    /// Bring the current target up to the lowest one that still does something.
+    ///
+    /// For a machine where a target of zero is not a way to pause. The others keep "zero is off".
+    pub fn raise_to_lowest(&mut self) {
+        let lowest = lowest_target(self.mode);
+        if self.value() < lowest {
+            self.set_value(lowest);
+        }
     }
 
     /// Advance to the next mode. Targets are left alone -- call [`Self::sync_from`] first.

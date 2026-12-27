@@ -31,8 +31,8 @@ use variegated_controller_types::panel::{PanelDataPoints, PanelOrigin};
 use variegated_controller_types::routines::core::Routine;
 use variegated_controller_types::{
     Configuration, InputCommand, MachineCommand, MachineDefinition, MachineMode,
-    PeripheralStatus, RefusalReason, RoutineIndex, RoutinePrerequisite, ScaleSelector,
-    ServiceAction, SingleGroupControllerGroups, Status,
+    Operation, PeripheralStatus, Procedure, RefusalReason, RoutineIndex, ScaleSelector, ServiceAction,
+    SingleGroupControllerGroups, Status,
 };
 use variegated_machine_menu::{
     FreeBrewMeasurements, FreeBrewState, RoutineRows, ScheduleChange, ScheduleRows,
@@ -48,6 +48,8 @@ use crate::tree::{
 };
 use crate::view::MenuScreen;
 
+mod controls;
+pub mod front;
 pub mod layout;
 pub mod lights;
 pub mod notice;
@@ -55,12 +57,16 @@ pub mod screen;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod controls_tests;
 
+pub use front::{ButtonShot, Front, Message, WarningSet};
 pub use layout::{PanelHold, PanelLayout, PanelMeaning};
 pub use lights::{ButtonLight, Readiness, BUTTONS, FUNCTION_BUTTONS};
 pub use notice::{Notice, WifiRequest, NOTICE_DURATION_MS, WIFI_REQUEST_TIMEOUT_MS};
 pub use screen::{intent_for, screen_action, DisplayMode, ScreenAction};
 
+use controls::Controls;
 use lights::{Hold, HoldPhase, Power, Scene};
 
 /// How long a fired hold's double flash is kept on the lights. It has to outlive the screen
@@ -100,6 +106,35 @@ pub struct PanelSnapshot {
     /// Which panel buttons read down, raw, while the button test is showing; empty otherwise,
     /// so ordinary button use does not republish the menu on every edge.
     pub buttons: ButtonSet,
+    /// The screen in front of the machine's own.
+    pub front: Front,
+    /// Something that just happened.
+    pub message: Option<Message>,
+    /// Since when Wi-Fi pairing has been open, which the displays only mention now and then.
+    pub pairing_since_ms: Option<u64>,
+    /// Warnings that were already there when the shot began. Not repeated until it is over.
+    pub muted: WarningSet,
+    /// When a button last went down, in the panel's millisecond clock. Takes the summary of a
+    /// shot away.
+    pub last_press_ms: u64,
+}
+
+/// How long the summary of a shot stays.
+pub const SHOT_SUMMARY_MS: u64 = 10_000;
+
+/// Whether to show the summary of the shot that ended last.
+///
+/// One rule for both displays, from `Status` and not announced by the host: the shot's own end
+/// and its summary then arrive together, instead of the idle screen flashing in between.
+pub fn shot_summary_showing(status: &Status, last_press_ms: u64, now_ms: u64) -> bool {
+    status.mode == MachineMode::On
+        && !status.any_group_brewing()
+        && status.get_group_status(group()).and_then(|group| group.previous_brew.as_ref()).is_some_and(
+            |shot| {
+                now_ms.saturating_sub(shot.stopped_at_millis) < SHOT_SUMMARY_MS
+                    && last_press_ms <= shot.stopped_at_millis
+            },
+        )
 }
 
 /// See the module docs.
@@ -184,9 +219,9 @@ pub struct PanelHost {
     hold_confirmed: Option<(usize, u64)>,
     /// The panel buttons down in the latest sample, raw, for the button test.
     raw_buttons: ButtonSet,
-    /// Each function slot's prerequisites, or `None` for an empty slot, for the lights.
-    function_prerequisites: [Option<Vec<RoutinePrerequisite>>; FUNCTION_BUTTONS],
-    /// The routine-store generation those were read at.
+    /// What only a panel that runs the whole machine needs.
+    controls: Controls,
+    /// The routine-store generation the button shots were read at.
     routines_generation: Option<u32>,
 }
 
@@ -231,7 +266,7 @@ impl PanelHost {
             holds: HoldTimer::new(),
             hold_confirmed: None,
             raw_buttons: ButtonSet::EMPTY,
-            function_prerequisites: Default::default(),
+            controls: Controls::default(),
             routines_generation: None,
         }
     }
@@ -290,6 +325,10 @@ impl PanelHost {
             self.service_action,
         );
 
+        if self.profile.on_machine {
+            self.update_controls(status, now_ms);
+        }
+
         // The menu is a full-screen takeover, and the machine can become busy underneath it --
         // a schedule can start a routine, and so can the comms processor.
         if self.menu.is_open() && self.machine_is_busy() {
@@ -301,6 +340,7 @@ impl PanelHost {
     pub fn update_configuration(&mut self, configuration: &Configuration) {
         self.menu_config = MenuConfig::from_configuration(configuration);
         self.bluetooth = Some(configuration.bluetooth_peripherals.clone());
+        self.controls.timezone = configuration.timezone.name.clone();
     }
 
     /// The service operation the controller published. Into the context too, so the toggle
@@ -376,6 +416,11 @@ impl PanelHost {
             } else {
                 ButtonSet::EMPTY
             },
+            front: self.controls.front,
+            message: self.controls.message.map(|(message, _)| message),
+            pairing_since_ms: self.controls.pairing_since_ms,
+            muted: self.controls.muted,
+            last_press_ms: self.controls.last_press_ms,
         }
     }
 
@@ -471,6 +516,8 @@ impl PanelHost {
                 self.wifi_request = Some(WifiRequest::new(self.menu_context.improv, now_ms));
                 self.menu_context.wifi_pending = true;
             }
+            MenuEffect::OpenExternal(ExternalScreen::Clock) => self.edit_clock(),
+            MenuEffect::OpenExternal(ExternalScreen::Timezone) => self.edit_timezone(),
             MenuEffect::OpenExternal(screen) => self.handover = Some(screen),
             MenuEffect::Refused(refusal) => self.refusal = Some(refusal),
         }
@@ -499,6 +546,9 @@ impl PanelHost {
     /// One command of the shared vocabulary, against the screen that is showing. **The one
     /// place that knows about screens**; a command a screen has no meaning for does nothing.
     fn apply_logical(&mut self, command: InputCommand, now_ms: u64) -> Vec<MachineCommand> {
+        if let Some(commands) = self.dial_editor(command, now_ms) {
+            return commands;
+        }
         if self.menu.is_open() {
             return match intent_for(command) {
                 Some(intent) => self.drive_menu(intent, now_ms),
@@ -534,6 +584,7 @@ impl PanelHost {
     /// quantity, so it cannot disturb a target set from somewhere else.
     pub fn adjust_free_brew(&mut self, increment: bool) -> MachineCommand {
         self.free_brew.adjust(increment);
+        self.keep_pump_running();
         self.free_brew.group_command(group())
     }
 
@@ -546,12 +597,24 @@ impl PanelHost {
     pub fn advance_free_brew_mode(&mut self) -> MachineCommand {
         self.free_brew.sync_from(&self.free_brew_measurements);
         self.free_brew.advance_mode();
+        self.keep_pump_running();
         self.free_brew.group_command(group())
+    }
+
+    /// A target of zero switches the brew mode off. On a machine whose group only opens for a
+    /// turning pump that is a shot that never comes, so there the lowest value is the end.
+    fn keep_pump_running(&mut self) {
+        if self.profile.on_machine {
+            self.free_brew.raise_to_lowest();
+        }
     }
 
     /// Handle a recognizer event from the button panel. Nothing without a layout.
     pub fn handle_panel_event(&mut self, event: ButtonEvent, now_ms: u64) -> Vec<MachineCommand> {
         let Some(layout) = self.layout else { return vec![] };
+        if self.profile.on_machine {
+            return self.handle_controls_event(layout, event, now_ms);
+        }
         match event {
             ButtonEvent::Press(buttons) => self.handle_press(layout, buttons, now_ms),
             ButtonEvent::PressAndHoldStart(buttons) => {
@@ -632,16 +695,26 @@ impl PanelHost {
             }
         }
 
+        self.tick_controls(now_ms);
+
         // Each hold belongs to a place, re-checked on the way out: seconds are long enough for
         // the menu to have closed or a schedule to have started a routine since the finger went
         // down. Dropped rather than deferred.
         if let Some(hold) = self.holds.armed()
-            && !self.hold_applies(hold)
+            && !(self.hold_applies(hold) && self.still_held(hold))
         {
             self.holds.cancel();
         }
         match self.holds.poll(now_ms) {
-            Some(hold) => self.fire(hold, now_ms),
+            Some(hold) => {
+                let commands = self.fire(hold, now_ms);
+                // The finger is still down. Letting go must not count as pressing something on
+                // the screen this just opened.
+                if self.profile.on_machine {
+                    self.ignore_until_released();
+                }
+                commands
+            }
             None => vec![],
         }
     }
@@ -653,11 +726,22 @@ impl PanelHost {
             PanelHold::RunSelectedRoutine => self.menu.is_open(),
             PanelHold::TagDose => !self.menu.is_open() && self.screen() == DisplayMode::Idle,
             PanelHold::LeaveButtonTest => self.menu.top() == Some(MenuId::ButtonTest),
+            PanelHold::Drain => !self.menu.is_open() && !self.machine_is_busy(),
+            PanelHold::Reset => self.menu.top() == Some(MenuId::ResetToDefaults),
         }
     }
 
     fn fire(&mut self, hold: PanelHold, now_ms: u64) -> Vec<MachineCommand> {
         match hold {
+            PanelHold::Drain => {
+                self.leave_front();
+                self.confirm_hold(hold, now_ms);
+                vec![MachineCommand::Operate(Operation::StartProcedure(Procedure::Drain))]
+            }
+            PanelHold::Reset => {
+                self.confirm_hold(hold, now_ms);
+                self.drive_menu(MenuIntent::ActivateHold, now_ms)
+            }
             PanelHold::LeaveButtonTest => self.drive_menu(MenuIntent::BackHold, now_ms),
             // With no parameters at all: the screen is what collects them, and this gesture is
             // the choice not to open it. A refusal -- not a routine row, or one that cannot run
@@ -665,7 +749,12 @@ impl PanelHost {
             PanelHold::RunSelectedRoutine => self.drive_menu(MenuIntent::ActivateHold, now_ms),
             PanelHold::OpenMenu => {
                 // Flashed only if it worked: a refused open leaves the menu closed.
-                if self.open_menu(MenuId::Root) {
+                let opened = if self.profile.on_machine {
+                    self.open_teach(now_ms)
+                } else {
+                    self.open_menu(MenuId::Root)
+                };
+                if opened {
                     self.confirm_hold(hold, now_ms);
                 }
                 vec![]
@@ -795,19 +884,15 @@ impl PanelHost {
         core::mem::take(&mut self.panel_data_points_dirty).then_some(self.panel_data_points)
     }
 
-    /// Whether the function slots' prerequisites need reading again, given the routine store's
-    /// generation. Always false on a panel without button lights, which never asks.
-    pub fn function_slots_stale(&self, generation: u32) -> bool {
-        self.profile.button_lights && self.routines_generation != Some(generation)
+    /// Whether the shots on buttons 1-4 need reading again, given the routine store's generation.
+    /// Always false on a panel that has no such buttons.
+    pub fn button_shots_stale(&self, generation: u32) -> bool {
+        self.profile.on_machine && self.routines_generation != Some(generation)
     }
 
-    /// The function slots' prerequisites, read at `generation`. `None` for an empty slot.
-    pub fn set_function_prerequisites(
-        &mut self,
-        generation: u32,
-        slots: [Option<Vec<RoutinePrerequisite>>; FUNCTION_BUTTONS],
-    ) {
-        self.function_prerequisites = slots;
+    /// The shots on buttons 1-4, read at `generation`.
+    pub fn set_button_shots(&mut self, generation: u32, shots: [ButtonShot; FUNCTION_BUTTONS]) {
+        self.set_shots(shots);
         self.routines_generation = Some(generation);
     }
 
@@ -817,40 +902,16 @@ impl PanelHost {
     /// [`lights`] for the rule; this resolves its inputs.
     pub fn button_lights(&self, now_ms: u64) -> Option<[ButtonLight; BUTTONS]> {
         let layout = self.layout.filter(|_| self.profile.button_lights)?;
-        let screen = self.screen();
         let scene = Scene {
             power: match self.mode {
                 MachineMode::On => Power::On(self.readiness),
                 MachineMode::Off | MachineMode::PowerSaveStandby => Power::Sleep,
             },
-            idle: !self.menu.is_open() && screen == DisplayMode::Idle,
-            brewing: self.brewing,
-            live: core::array::from_fn(|button| self.button_is_live(layout, button)),
-            function_available: core::array::from_fn(|slot| {
-                self.function_prerequisites[slot]
-                    .as_ref()
-                    .is_some_and(|prerequisites| self.capabilities().prerequisites_met(prerequisites))
-            }),
+            settings: self.menu_config.operator.unwrap_or_default(),
+            active: self.active_button(),
             hold: self.hold_light(layout, now_ms),
         };
         Some(lights::button_lights(&scene))
-    }
-
-    /// Whether pressing `button` alone does anything here, asked of the same tables a press goes
-    /// through, so a button lit as doing something is one that does.
-    fn button_is_live(&self, layout: PanelLayout, button: usize) -> bool {
-        let set = ButtonSet::from_bits(1 << button);
-        if self.menu.is_open() {
-            return layout.logical_for(set).is_some();
-        }
-        match layout.resolve(self.screen(), set) {
-            PanelMeaning::Inert => false,
-            PanelMeaning::Logical(command) => screen_action(self.screen(), command) != ScreenAction::Nothing,
-            PanelMeaning::Routine(_)
-            | PanelMeaning::ToggleBrew
-            | PanelMeaning::ToggleWater
-            | PanelMeaning::TogglePower => true,
-        }
     }
 
     /// The hold to show: one that just fired, or one under way that will do something when it
@@ -867,8 +928,8 @@ impl PanelHost {
                 button: layout.hold_button(PanelHold::OpenMenu),
                 phase: HoldPhase::Rising { ramp_ms },
             }),
-            PanelHold::TagDose => Some(Hold {
-                button: layout.hold_button(PanelHold::TagDose),
+            hold @ (PanelHold::TagDose | PanelHold::Drain | PanelHold::Reset) => Some(Hold {
+                button: layout.hold_button(hold),
                 phase: HoldPhase::Rising { ramp_ms },
             }),
             _ => None,
@@ -880,7 +941,7 @@ impl PanelHost {
     /// Brewing, dispensing or running a routine. Not a mode check: the menu is reachable while
     /// the machine is Off, because provisioning it should not require heating it.
     fn machine_is_busy(&self) -> bool {
-        self.brewing || self.dispensing || self.routine_executing
+        self.brewing || self.dispensing || self.routine_executing || self.controls_busy()
     }
 
     /// Close the menu and drop what was fetched for it. A service screen closed this way leaves

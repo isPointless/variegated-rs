@@ -6,12 +6,9 @@
 
 use variegated_controller_types::{ImprovState, RefusalReason};
 
-/// How long a refusal is announced for.
-///
-/// The same five seconds the GS3 gives a captured dose, and deliberately so: the two are the
-/// two outcomes of one gesture, and an operator who has learned how long the confirmation stays
-/// up should not find the refusal behaving differently.
-pub const NOTICE_DURATION_MS: u64 = 5_000;
+/// How long a refusal is announced for. Long enough to read two short rows, short enough that the
+/// button can simply be tried again.
+pub const NOTICE_DURATION_MS: u64 = 3_000;
 
 /// How long the value column waits for `Status` to confirm a provisioning command.
 ///

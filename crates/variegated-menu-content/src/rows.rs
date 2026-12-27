@@ -133,7 +133,8 @@ pub fn rows(menu: MenuId, data: &MenuData, profile: &MenuProfile) -> RowSet {
         | MenuId::Display
         | MenuId::Scale
         | MenuId::Water
-        | MenuId::Service => {
+        | MenuId::Service
+        | MenuId::Advanced => {
             for (position, item) in fixed_items(menu).iter().enumerate() {
                 if !offered(item.kind, data, profile) {
                     continue;
@@ -182,6 +183,8 @@ pub fn rows(menu: MenuId, data: &MenuData, profile: &MenuProfile) -> RowSet {
         | MenuId::EditPanelOriginX
         | MenuId::EditPanelOriginY
         | MenuId::EditScheduleTime(_)
+        | MenuId::SaveScale
+        | MenuId::ResetToDefaults
         | MenuId::ButtonTest => {}
     }
 
@@ -211,6 +214,13 @@ fn offered(kind: MenuItemKind, data: &MenuData, profile: &MenuProfile) -> bool {
         MenuItemKind::OpenDisplay | MenuItemKind::PanelOriginX | MenuItemKind::PanelOriginY
     ) {
         return profile.panel_settings;
+    }
+    if kind.needs_on_machine() && !profile.on_machine {
+        return false;
+    }
+    // The same as Off with another screen, so a panel with the new screens leaves it out.
+    if kind == MenuItemKind::Standby {
+        return !profile.on_machine;
     }
     if kind.is_calibration() {
         return data.scale_calibration.is_offered();

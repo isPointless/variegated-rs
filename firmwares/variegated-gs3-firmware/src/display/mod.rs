@@ -170,6 +170,8 @@ use variegated_controller_lib::routine::RoutineRepository;
 use variegated_controller_lib::schedule::ScheduleStore;
 #[cfg(feature = "character-display")]
 use variegated_controller_types::RoutineIndex;
+#[cfg(feature = "character-display")]
+use variegated_menu_content::lcd::ShotOutline;
 
 #[cfg(feature = "character-display")]
 pub use lcd_renderer::LcdDisplayState;
@@ -207,27 +209,22 @@ pub async fn lcd_display_task(
         }
     };
 
-    // Create display state tracker
-    let mut display_state = LcdDisplayState::new(routine_repository);
+    let mut display_state = LcdDisplayState::new();
 
-    // Show startup message
-    if let Err(_) = lcd.clear().await {
-        defmt::error!("Failed to clear LCD");
-        return;
+    // The three characters the display doesn't have, and a word while the machine starts. Without
+    // the characters it still works: the places they go show whatever its memory happened to hold.
+    if lcd_renderer::load_glyphs(&mut lcd).await.is_err() {
+        defmt::error!("Failed to load the LCD's own characters");
     }
-    if let Err(_) = lcd.write_str("Dual Boiler".chars()).await {
+    let started = async {
+        lcd.clear().await?;
+        lcd.write_str("STARTING".chars()).await
+    };
+    if started.await.is_err() {
         defmt::error!("Failed to write startup text");
         return;
     }
-    if let Err(_) = lcd.write_line(1, "Starting...".chars()).await {
-        defmt::error!("Failed to write startup line 2");
-        return;
-    }
-
     Timer::after(Duration::from_millis(2000)).await;
-
-    // Reset display buffer state so efficient update can take over cleanly
-    display_state.reset_display_state();
 
     defmt::info!("LCD display initialized successfully");
 
@@ -271,45 +268,25 @@ pub async fn lcd_display_task(
         // Whatever the open menu needs in order to be drawn. See `fetch_menu_data`.
         fetch_menu_data(&mut display_state.shared_state, Some(routine_repository)).await;
 
-        // Update cached routine when routine execution changes
-        if let Some(routine_execution) = &display_state.shared_state.status.routine_execution {
-            // Check if routine has changed or cache is empty
-            if current_routine_index != Some(routine_execution.routine_index) {
-                // Fetch routine once per execution
-                let mut routine_repo = routine_repository.lock().await;
-                if let Some(routine) = routine_repo.get_routine(routine_execution.routine_index).await {
-                    display_state.current_routine = Some(routine.clone());
-                    current_routine_index = Some(routine_execution.routine_index);
-                } else {
-                    display_state.current_routine = None;
-                    current_routine_index = None;
-                }
-            }
-        } else {
-            // Clear cached routine when not executing
-            if display_state.current_routine.is_some() {
-                display_state.current_routine = None;
-                current_routine_index = None;
-            }
+        // How long the running routine is and where it stops, read once when it starts.
+        let running = display_state.shared_state.status.routine_execution.as_ref().map(|run| run.routine_index);
+        if running != current_routine_index {
+            display_state.shot = match running {
+                Some(index) => routine_repository
+                    .lock()
+                    .await
+                    .get_routine(index)
+                    .await
+                    .map(ShotOutline::of)
+                    .unwrap_or_default(),
+                None => ShotOutline::default(),
+            };
+            current_routine_index = running;
         }
 
-        // Update display at 1Hz
-        if display_state.shared_state.should_update() {
-            // Use efficient character-level update instead of clear-and-rewrite
-            if let Err(_e) = display_state.update_display_efficient(&mut lcd).await {
-                defmt::error!("Failed to update LCD efficiently");
-                // Fallback: try the old method once as recovery
-                let frame = display_state.get_display_text().await;
-                if lcd.clear().await.is_ok() {
-                    // The cursor is device state and `clear()` does not touch it, so a
-                    // recovery that skipped this could leave the time editor's blinking block
-                    // on whatever screen came next.
-                    let _ = lcd.set_cursor_blinking(false).await;
-                    let _ = lcd.set_cursor_visible(false).await;
-                    let _ = lcd.write_str(frame.row1.chars()).await;
-                    let _ = lcd.write_line(1, frame.row2.chars()).await;
-                }
-            }
+        // Ten times a second, and only what changed goes over the bus.
+        if display_state.shared_state.should_update() && display_state.update(&mut lcd).await.is_err() {
+            defmt::error!("Failed to update LCD, writing all of it next time");
         }
 
         // Small delay to prevent tight loop

@@ -30,4 +30,4 @@ EMBASSY_EXECUTOR_TASK_ARENA_SIZE="262144"
 # so a filter that differs between a root build and a `cd`-in build produces two firmwares with
 # different timezone tables and no way to tell them apart. The full reasoning, including why
 # the feature rather than this variable is the load-bearing half, is at the root.
-CHRONO_TZ_TIMEZONE_FILTER = "^(Europe/Stockholm|UTC|Etc/UTC)$"
+CHRONO_TZ_TIMEZONE_FILTER = "^(Europe/(Lisbon|Dublin|London|Madrid|Paris|Brussels|Amsterdam|Zurich|Berlin|Rome|Copenhagen|Oslo|Prague|Vienna|Stockholm|Budapest|Warsaw|Athens|Sofia|Bucharest|Helsinki|Istanbul)|Africa/(Johannesburg)|Asia/(Jerusalem|Dubai|Kolkata|Bangkok|Singapore|Hong_Kong|Shanghai|Seoul|Tokyo)|Australia/(Perth|Adelaide|Brisbane|Sydney)|Pacific/(Auckland)|America/(Vancouver|Los_Angeles|Phoenix|Denver|Mexico_City|Chicago|Toronto|New_York|Sao_Paulo)|UTC|Etc/UTC)$"

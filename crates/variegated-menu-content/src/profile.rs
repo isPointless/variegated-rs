@@ -141,6 +141,10 @@ pub struct MenuProfile {
     /// Whether a button cycles a PWM steam valve. The GS3's carrier has one on board; whether
     /// the valve is fitted is the firmware's build, whether the panel uses the button is this.
     pub steam_valve_button: bool,
+    /// Whether everything can be done from the panel: the Teach screen, the shot plans, the quick
+    /// actions and the questions at power-up, and the settings that go with them. It takes the
+    /// controller of a machine that has these too.
+    pub on_machine: bool,
 }
 
 impl MenuProfile {
@@ -173,6 +177,7 @@ impl MenuProfile {
                 panel_settings: true,
                 button_lights: true,
                 steam_valve_button: true,
+                on_machine: true,
             },
             Machine::Silvia => Self {
                 machine,
@@ -191,6 +196,7 @@ impl MenuProfile {
                 panel_settings: false,
                 button_lights: false,
                 steam_valve_button: false,
+                on_machine: false,
             },
         }
     }

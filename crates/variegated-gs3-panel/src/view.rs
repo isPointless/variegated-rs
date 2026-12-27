@@ -431,6 +431,44 @@ pub enum Overlay<'a> {
     },
 }
 
+/// Two lines instead of the whole state: a question, a procedure, a warning, or a setting being
+/// made. The words are the character display's, so both displays say the same.
+#[derive(Clone, Copy, Debug)]
+pub struct Card<'a> {
+    /// What this is about.
+    pub title: Line<'a>,
+    /// Its value, or what to do.
+    pub text: Line<'a>,
+}
+
+/// One line of a [`Card`].
+#[derive(Clone, Copy, Debug)]
+pub struct Line<'a> {
+    /// From the left edge.
+    pub left: &'a str,
+    /// Against the right edge. Empty for a line that is one piece.
+    pub right: &'a str,
+}
+
+impl<'a> Line<'a> {
+    /// Nothing on it.
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty() && self.right.is_empty()
+    }
+
+    /// Take a row of sixteen fixed columns apart at its gap. These faces are not fixed-width, so
+    /// a value that sat in the last column is placed against the edge instead of after spaces.
+    pub fn of(row: &'a str) -> Self {
+        let row = row.trim_end();
+        match row.trim_start().split_once("  ") {
+            Some((left, right)) => Self { left, right: right.trim_start() },
+            // Starts with a gap: a blinking value that is dark now, with something after it.
+            None if row.starts_with("  ") => Self { left: "", right: row.trim_start() },
+            None => Self { left: row.trim_start(), right: "" },
+        }
+    }
+}
+
 /// One of the five states.
 #[derive(Clone, Copy, Debug)]
 pub enum StateView<'a> {
@@ -444,6 +482,8 @@ pub enum StateView<'a> {
     Routine(RoutineView<'a>),
     /// Section 6.5.
     Post(PostView<'a>),
+    /// Something that needs the screen for a moment.
+    Card(Card<'a>),
 }
 
 /// A whole frame.

@@ -35,6 +35,8 @@ pub enum RefusalReason {
     NoScale,
     /// The shot uses more than the machine's own shot plan can hold, so it is not touched there.
     MadeOnWeb,
+    /// The clock follows internet time, so there is nothing to set by hand.
+    ClockIsAutomatic,
 }
 
 impl RefusalReason {
@@ -47,6 +49,7 @@ impl RefusalReason {
             RefusalReason::TankEmpty => "the supply tank is empty",
             RefusalReason::Busy => "the machine is busy",
             RefusalReason::NoScale => "no scale for a shot that ends on weight",
+            RefusalReason::ClockIsAutomatic => "the clock follows internet time",
             RefusalReason::MadeOnWeb => "the shot can only be changed on the web page",
         }
     }

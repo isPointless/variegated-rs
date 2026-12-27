@@ -612,13 +612,20 @@ pub fn overlay_identify() -> PanelView<'static> {
     view
 }
 
+/// A card with these two rows of the character display.
+pub fn card(title: &'static str, text: &'static str) -> PanelView<'static> {
+    let mut view = idle_ready();
+    view.state = StateView::Card(Card { title: Line::of(title), text: Line::of(text) });
+    view
+}
+
 /// Every fixture, named, in the order the specification presents them.
 ///
 /// The traces are passed in because a `ShotTrace` is 1.5 KB and the fixtures share them.
 pub fn all<'a>(
     trace: &'a ShotTrace,
     aborted: &'a ShotTrace,
-) -> [(&'static str, PanelView<'a>); 27] {
+) -> [(&'static str, PanelView<'a>); 33] {
     [
         ("6.1-off", off()),
         ("6.1-standby", standby()),
@@ -650,6 +657,14 @@ pub fn all<'a>(
         ),
         ("overlay-refused-over-a-shot", overlay_refused_over_a_shot()),
         ("overlay-refused-tank-empty", overlay_refused_tank_empty()),
+        // The rows are the ones `variegated_menu_content::lcd` makes, to the column: the widest,
+        // the ones with a value on the right, and one that is a word and nothing else.
+        ("card-procedure", card("EMPTY SVC", "PRESSURE TOO LOW")),
+        ("card-countdown", card("EMPTY SVC IN 5  ", "Any key = cancel")),
+        ("card-clock", card("SET CLOCK       ", "MON        15:07")),
+        ("card-clock-dark", card("SET CLOCK       ", "           15:07")),
+        ("card-taught", card("SAVED  38ml  27s", "4/4          20g")),
+        ("card-warning", card("TANK EMPTY      ", "                ")),
     ]
 }
 

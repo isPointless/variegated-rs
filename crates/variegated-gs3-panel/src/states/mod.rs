@@ -4,6 +4,7 @@
 //! window. None of them clears the panel or draws the status strip: [`crate::render`] does
 //! both, so the strip cannot end up in a different place in one state than in another.
 
+pub mod card;
 pub mod free_brew;
 pub mod idle;
 pub mod off;
@@ -29,6 +30,7 @@ pub(crate) fn overlay_floor(state: &StateView<'_>) -> i32 {
         StateView::FreeBrew(_) => free_brew::OVERLAY_FLOOR,
         StateView::Routine(_) => routine::OVERLAY_FLOOR,
         StateView::Post(_) => post::OVERLAY_FLOOR,
+        StateView::Card(_) => card::OVERLAY_FLOOR,
     }
 }
 
@@ -52,6 +54,8 @@ pub fn redraw_period_ms(state: &StateView<'_>) -> u32 {
         StateView::Idle(_) => 500,
         // The rail and five values, while someone is standing there watching them.
         StateView::FreeBrew(_) | StateView::Routine(_) => 100,
+        // The value being set blinks, and a countdown runs.
+        StateView::Card(_) => 100,
         // Drawn once on entry. The period is a floor against a missed change, not a rate.
         StateView::Post(_) => 1_000,
     }

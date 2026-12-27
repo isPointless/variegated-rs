@@ -17,6 +17,7 @@ use embedded_storage_async::nor_flash::MultiwriteNorFlash;
 use sequential_storage::cache::Cache;
 use sequential_storage::map::{MapConfig, MapStorage};
 use crate::flash::BorrowedFlash;
+use variegated_shot_plan::{button_shot_name, ShotPlan};
 use variegated_controller_types::{BoilerControlMode, BoilerControlTargetValuesUpdate, BoilerIndex, BrewControlTarget, ControlCurve, ECType, ExtractedSolidsType, ExtractionRateType, GroupBrewControlMode, GroupBrewControlTargetValuesUpdate, GroupBrewLimitMode, GroupIndex, MachineCommand, RoutineIndex, Status, TransitionOrigin, UserActionIndex, DutyCycleType, ValveOpenType, OutputVolumeType};
 
 // Re-export types that are commonly used by consumers of this module
@@ -1367,6 +1368,31 @@ impl <'a, M: RawMutex, T: MultiwriteNorFlash> RoutineRepository for SequentialSt
     }
 }
 
+/// How many buttons run a shot of their own.
+pub const SHOT_BUTTONS: usize = 4;
+
+/// Give every shot button that has none its default shot: at boot, and after a reset.
+///
+/// A button somebody made a shot for is never touched.
+pub async fn fill_default_shots(repository: &mut impl RoutineRepository) {
+    for slot in 0..SHOT_BUTTONS {
+        ensure_shot(repository, RoutineIndex::Function(slot as u32)).await;
+    }
+}
+
+/// Give one button its default shot if it has none. Any other index is left alone.
+pub async fn ensure_shot(repository: &mut impl RoutineRepository, index: RoutineIndex) {
+    let RoutineIndex::Function(slot) = index else { return };
+    let slot = slot as usize;
+    if slot >= SHOT_BUTTONS || repository.get_routine(index).await.is_some() {
+        return;
+    }
+    let shot = ShotPlan::default_for(slot).to_routine(&button_shot_name(slot));
+    if let Err(error) = repository.update_routine(index, shot).await {
+        log_warn!("Could not store the default shot of button {}: {}", slot + 1, error);
+    }
+}
+
 pub struct InMemoryRoutineRepository {
     routines: BTreeMap<u16, Routine>,
     /// Each routine's CRC-32C, computed as it is inserted. See the flash repository's
@@ -2278,5 +2304,28 @@ mod shot_plan_engine_tests {
         context.learned_volume = Some(77.0);
         context.step(&status(77.0, None), None);
         assert!(context.finished_executing);
+    }
+
+    #[test]
+    fn only_a_button_without_a_shot_gets_the_default() {
+        embassy_futures::block_on(async {
+            let mut repository = InMemoryRoutineRepository::new();
+            let mine = ShotPlan::default_for(3).to_routine("Mine");
+            repository.update_routine(RoutineIndex::Function(1), mine).await.unwrap();
+            fill_default_shots(&mut repository).await;
+            for (slot, millilitres) in [(0, 40), (2, 55), (3, 110)] {
+                let stored = repository.get_routine(RoutineIndex::Function(slot)).await.unwrap();
+                let plan = ShotPlan::from_routine(stored).unwrap();
+                assert_eq!(plan.stop.millilitres, Some(millilitres), "button {}", slot + 1);
+            }
+            let kept = repository.get_routine(RoutineIndex::Function(1)).await.unwrap();
+            assert_eq!(kept.name, "Mine");
+            assert!(repository.get_routine(RoutineIndex::Function(4)).await.is_none());
+
+            // Deleted on the web page, and then pressed.
+            repository.remove_routine(RoutineIndex::Function(1)).await.unwrap();
+            ensure_shot(&mut repository, RoutineIndex::Function(1)).await;
+            assert!(repository.get_routine(RoutineIndex::Function(1)).await.is_some());
+        });
     }
 }

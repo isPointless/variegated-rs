@@ -311,5 +311,12 @@ fn the_panels_own_settings_are_offered_only_where_there_is_a_panel_to_set() {
         assert!(gs3.contains(&kind), "{kind:?} missing on the GS3");
         assert!(!silvia.contains(&kind), "{kind:?} offered on the Silvia");
     }
-    assert_eq!(silvia.len() + panel_own.len(), gs3.len(), "nothing else should have gone");
+    // What comes and goes with running the machine from its panel: three rows more, and Standby less.
+    let on_machine = [MenuItemKind::Clock, MenuItemKind::Timezone, MenuItemKind::OpenAdvanced];
+    for kind in on_machine {
+        assert!(gs3.contains(&kind) && !silvia.contains(&kind), "{kind:?}");
+    }
+    assert!(silvia.contains(&MenuItemKind::Standby) && !gs3.contains(&MenuItemKind::Standby));
+    let difference = panel_own.len() + on_machine.len() - 1;
+    assert_eq!(silvia.len() + difference, gs3.len(), "nothing else should have gone");
 }

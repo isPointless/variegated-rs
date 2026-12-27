@@ -32,8 +32,9 @@ use variegated_controller_types::panel::{PanelDataPoints, PanelOrigin};
 use variegated_controller_types::routines::core::Routine;
 use variegated_controller_types::routines::parameters::{ParameterUnit, RoutineParameter};
 use variegated_controller_types::{
-    BoilerIndex, BrewActions, GroupBrewControlMode, ImprovState, MachineCommand, MachineMode,
-    RoutineIndex, ServiceAction, Status, TemperatureType, WaterLevelType,
+    BoilerIndex, BrewActions, DutyCycle, GroupBrewControlMode, HeatWithoutTank, ImprovState,
+    MachineCommand, MachineMode, Operation, OperatorSetting, OperatorSettings, PanelLight, Procedure,
+    RoutineIndex, ServiceAction, Status, TemperatureType, WaterDispersalPumpStrategy, WaterLevelType,
 };
 use variegated_machine_menu::{
     boiler_temperature_adjustable, format_value, parameter_adjustable, ParameterValues,
@@ -160,6 +161,12 @@ pub enum MenuId {
     /// Its own kind, [`MenuKind::ButtonTest`], because every short press has to show as a
     /// pressed button rather than navigate. Left by holding Return.
     ButtonTest,
+    /// The settings that are chosen once: lights, protections, and the way back to a new machine.
+    Advanced,
+    /// "Save this scale?", or "Forget it?" when it already is.
+    SaveScale,
+    /// "Erase everything?", confirmed by holding Select for much longer than anything else.
+    ResetToDefaults,
 }
 
 /// What shape of screen a frame is, which is what decides what buttons 1-4 do.
@@ -180,6 +187,8 @@ pub enum MenuKind {
     TimeEditor,
     /// The panel's buttons, drawn as they are. No short press does anything; holding 4 leaves.
     ButtonTest,
+    /// A yes or no. 3 is yes -- held, on [`MenuId::ResetToDefaults`] -- and 4 is no.
+    Confirm,
 }
 
 impl MenuId {
@@ -205,7 +214,9 @@ impl MenuId {
             | MenuId::Schedules
             | MenuId::ScheduleItem(_)
             | MenuId::Service
-            | MenuId::ServiceScreen(_) => MenuKind::List,
+            | MenuId::ServiceScreen(_)
+            | MenuId::Advanced => MenuKind::List,
+            MenuId::SaveScale | MenuId::ResetToDefaults => MenuKind::Confirm,
             MenuId::ButtonTest => MenuKind::ButtonTest,
         }
     }
@@ -349,6 +360,36 @@ pub enum MenuItemKind {
     /// Opens the button test. Only on a panel whose [`MenuProfile::button_test`] is set, and in
     /// any mode: it runs nothing.
     OpenButtonTest,
+    /// Sets the clock by hand. Hands off to a screen of the panel's own.
+    Clock,
+    /// Chooses the time zone, on the same kind of screen.
+    Timezone,
+    /// Opens the advanced submenu.
+    OpenAdvanced,
+    /// Cycles what the button lights do while the machine is off. All of [`PanelLight`].
+    LightsOff,
+    /// Cycles what they do while it heats.
+    LightsHeating,
+    /// Cycles what they do when it is ready. Without "off", which the machine doesn't accept.
+    LightsHot,
+    /// Toggles whether the two boilers take turns heating.
+    OneHeater,
+    /// Toggles the protection for a machine without a restrictor in its group.
+    BoilerGuard,
+    /// Opens the reset question. Refused unless the machine is off.
+    OpenReset,
+    /// Toggles whether hot water runs with the pump, or on steam pressure alone.
+    TeaPump,
+    /// Toggles whether the steam boiler may refill while hot water runs.
+    TeaFill,
+    /// Cycles whether the machine may heat without a tank.
+    HeatNoTank,
+    /// Opens the question to save or forget the scale.
+    OpenSaveScale,
+    /// Starts the guided first fill.
+    FirstStart,
+    /// Toggles whether both heaters are kept off, whatever else is set.
+    DisableHeat,
     /// Leaves the current menu; at the root that closes it.
     Exit,
 }
@@ -384,7 +425,39 @@ impl MenuItemKind {
     /// as well as the row that opens it, so that a frame reached directly on a tankless machine
     /// is empty rather than offering controls the machine cannot honour.
     pub(crate) const fn needs_tank(self) -> bool {
-        matches!(self, Self::OpenWater | Self::EmptyTankGuard | Self::FinishRunOnEmpty)
+        // The two about tea are not about the tank, but they live behind the row that is.
+        matches!(
+            self,
+            Self::OpenWater
+                | Self::EmptyTankGuard
+                | Self::FinishRunOnEmpty
+                | Self::TeaPump
+                | Self::TeaFill
+                | Self::HeatNoTank
+        )
+    }
+
+    /// Whether this row belongs to running the machine from its panel, and so needs
+    /// [`MenuProfile::on_machine`] and the controller that comes with it.
+    pub(crate) const fn needs_on_machine(self) -> bool {
+        matches!(
+            self,
+            Self::Clock
+                | Self::Timezone
+                | Self::OpenAdvanced
+                | Self::LightsOff
+                | Self::LightsHeating
+                | Self::LightsHot
+                | Self::OneHeater
+                | Self::BoilerGuard
+                | Self::OpenReset
+                | Self::TeaPump
+                | Self::TeaFill
+                | Self::HeatNoTank
+                | Self::OpenSaveScale
+                | Self::FirstStart
+                | Self::DisableHeat
+        )
     }
 }
 
@@ -451,6 +524,8 @@ pub(crate) const SERVICE_ITEMS: &[MenuItem] = &[
         kind: MenuItemKind::OpenServiceScreen(ServiceAction::OpenTeaSolenoid),
     },
     MenuItem { label: "Button test", kind: MenuItemKind::OpenButtonTest },
+    MenuItem { label: "First start", kind: MenuItemKind::FirstStart },
+    MenuItem { label: "Disable heat", kind: MenuItemKind::DisableHeat },
 ];
 
 /// One schedule's three rows, and only three.
@@ -485,6 +560,8 @@ const SETTINGS_ITEMS: &[MenuItem] = &[
     MenuItem { label: "Wi-Fi Setup", kind: MenuItemKind::WifiProvisioning },
     MenuItem { label: "Wi-Fi Info", kind: MenuItemKind::OpenWifiInfo },
     MenuItem { label: "Bluetooth", kind: MenuItemKind::OpenBluetooth },
+    MenuItem { label: "Clock", kind: MenuItemKind::Clock },
+    MenuItem { label: "Time zone", kind: MenuItemKind::Timezone },
     MenuItem { label: "Display", kind: MenuItemKind::OpenDisplay },
     // Last, and not because they matter least: this list is ordered "the numbers you change
     // while tasting first", and where the bezel sits is set once and then never again.
@@ -494,6 +571,17 @@ const SETTINGS_ITEMS: &[MenuItem] = &[
     // machine. The panel is the only place the judgement can be made.
     MenuItem { label: "Screen X", kind: MenuItemKind::PanelOriginX },
     MenuItem { label: "Screen Y", kind: MenuItemKind::PanelOriginY },
+    MenuItem { label: "Advanced", kind: MenuItemKind::OpenAdvanced },
+];
+
+/// Set once and then left alone. Resetting is last, furthest from a stray press.
+const ADVANCED_ITEMS: &[MenuItem] = &[
+    MenuItem { label: "LEDs off", kind: MenuItemKind::LightsOff },
+    MenuItem { label: "LEDs heating", kind: MenuItemKind::LightsHeating },
+    MenuItem { label: "LEDs hot", kind: MenuItemKind::LightsHot },
+    MenuItem { label: "One heater", kind: MenuItemKind::OneHeater },
+    MenuItem { label: "Boiler guard", kind: MenuItemKind::BoilerGuard },
+    MenuItem { label: "Reset", kind: MenuItemKind::OpenReset },
 ];
 
 /// What the machine does when the supply tank runs dry.
@@ -510,6 +598,9 @@ const SETTINGS_ITEMS: &[MenuItem] = &[
 pub(crate) const WATER_ITEMS: &[MenuItem] = &[
     MenuItem { label: "Tank guard", kind: MenuItemKind::EmptyTankGuard },
     MenuItem { label: "Finish run", kind: MenuItemKind::FinishRunOnEmpty },
+    MenuItem { label: "Tea + pump", kind: MenuItemKind::TeaPump },
+    MenuItem { label: "Tea + fill", kind: MenuItemKind::TeaFill },
+    MenuItem { label: "Heat no tank", kind: MenuItemKind::HeatNoTank },
 ];
 
 /// What happens to the scale at the start of a shot, then the things you do to it by hand.
@@ -541,9 +632,13 @@ pub(crate) const SCALE_ITEMS: &[MenuItem] = &[
     MenuItem { label: "Auto-timer", kind: MenuItemKind::AutoTimer },
     MenuItem { label: "Auto-dose", kind: MenuItemKind::AutoDose },
     MenuItem { label: "Tare", kind: MenuItemKind::ScaleTare },
+    MenuItem { label: SAVE_SCALE, kind: MenuItemKind::OpenSaveScale },
     MenuItem { label: "Zero cal", kind: MenuItemKind::ScaleZeroCalibrate },
     MenuItem { label: "Cal 100 g", kind: MenuItemKind::ScaleCalibrate100g },
 ];
+
+const SAVE_SCALE: &str = "Save scale";
+const FORGET_SCALE: &str = "Forget scale";
 
 /// Which optional data points the routine screen may draw. `ON` means shown.
 ///
@@ -584,6 +679,7 @@ pub(crate) const ALL_ITEM_TABLES: &[&[MenuItem]] = &[
     SCHEDULE_ITEM_ITEMS,
     DISPLAY_ITEMS,
     SERVICE_ITEMS,
+    ADVANCED_ITEMS,
 ];
 
 /// Twelve characters, and this is checked at compile time rather than trusted.
@@ -626,6 +722,7 @@ pub(crate) fn fixed_items(menu: MenuId) -> &'static [MenuItem] {
         MenuId::WifiInfo => WIFI_INFO_ITEMS,
         MenuId::Display => DISPLAY_ITEMS,
         MenuId::Service => SERVICE_ITEMS,
+        MenuId::Advanced => ADVANCED_ITEMS,
         // `ScheduleItem` deliberately does not route through here. Its rows are
         // `MenuRow::ScheduleField`, not plain `MenuRow::Item`, because two of the three read
         // something out of the schedule and `value`/`info_value` see only a row.
@@ -965,7 +1062,11 @@ pub fn label<'r>(row: &'r MenuRow<'_>, ctx: &MenuContext) -> &'r str {
         // rendering failure.
         MenuRow::BluetoothPeripheral { name, .. } if name.is_empty() => "(unnamed)",
         MenuRow::BluetoothPeripheral { name, .. } => name,
-        MenuRow::ScaleAction { item, .. } => item.label,
+        MenuRow::ScaleAction { item, .. } => match item.kind {
+            // Named by what pressing it leads to.
+            MenuItemKind::OpenSaveScale if ctx.scale_saved => FORGET_SCALE,
+            _ => item.label,
+        },
         MenuRow::Schedule { label, .. } => label,
         MenuRow::ScheduleField { item, .. } => item.label,
         MenuRow::Run { .. } => "Run routine",
@@ -1014,6 +1115,9 @@ pub fn title<'a>(menu: MenuId, data: &MenuData<'a>) -> &'a str {
         MenuId::Service => "Service",
         MenuId::ServiceScreen(action) => crate::service::label(action),
         MenuId::ButtonTest => "Button test",
+        MenuId::Advanced => "Advanced",
+        MenuId::SaveScale => "Scale",
+        MenuId::ResetToDefaults => "Erase all",
     }
 }
 
@@ -1116,6 +1220,12 @@ pub struct MenuConfig {
     /// Whether a routine already running may finish once the tank reads empty. `None` until the
     /// first `Configuration`.
     pub finish_run_on_empty: Option<bool>,
+    /// The settings of the on-machine controls. `None` until the first `Configuration`.
+    pub operator: Option<OperatorSettings>,
+    /// Whether hot water runs with the pump. `None` until the first `Configuration`.
+    pub tea_pump: Option<bool>,
+    /// Whether the boilers take turns heating. `None` until the first `Configuration`.
+    pub one_heater: Option<bool>,
 }
 
 impl MenuConfig {
@@ -1152,6 +1262,12 @@ impl MenuConfig {
             // the `None` above means for a row that has not heard from the machine yet.
             empty_tank_guard: Some(configuration.machine_config.prevent_start_on_empty_tank),
             finish_run_on_empty: Some(configuration.machine_config.allow_continue_on_empty_tank),
+            operator: configuration.operator,
+            tea_pump: configuration
+                .water_tap_configurations
+                .get(&WATER_TAP)
+                .map(|tap| tap.pump_strategy != WaterDispersalPumpStrategy::NoPump),
+            one_heater: Some(configuration.machine_config.heating_element_interlock),
         }
     }
 }
@@ -1228,6 +1344,10 @@ pub struct MenuContext {
     pub tank_level: Option<WaterLevelType>,
     /// The service boiler's level, for the service screens. `None` without a reading.
     pub service_boiler_level: Option<WaterLevelType>,
+    /// Whether there is a scale to save or to forget, connected or remembered.
+    pub scale_known: bool,
+    /// Whether it is saved, so that the machine connects to no other.
+    pub scale_saved: bool,
 }
 
 /// What the Wi-Fi info screen reports, once staleness has been ruled out.
@@ -1282,6 +1402,8 @@ impl MenuContext {
             service_boiler_level: status
                 .get_boiler_status(STEAM_BOILER)
                 .and_then(|boiler| boiler.water_level),
+            scale_known: status.operation.scale.is_some(),
+            scale_saved: status.operation.scale.as_ref().is_some_and(|scale| scale.saved),
         }
     }
 
@@ -1319,6 +1441,9 @@ const STEAM_BOILER: BoilerIndex = 1;
 
 /// Group 0. This machine has one.
 const GROUP: variegated_controller_types::GroupIndex = 0;
+
+/// Tap 0, the hot water.
+const WATER_TAP: variegated_controller_types::WaterTapIndex = 0;
 
 /// The right-hand column of a row.
 ///
@@ -1374,6 +1499,112 @@ pub(crate) const NO_SENSOR: &str = "sens";
 /// A switch, as the value column says it. The same two words every toggle in this menu uses.
 fn on_off(enabled: bool) -> MenuValue {
     MenuValue::Text(if enabled { "ON" } else { "OFF" })
+}
+
+/// One of the four things the lights can do. "Fade" is the slow breathing, in four columns.
+const fn light_name(light: PanelLight) -> &'static str {
+    match light {
+        PanelLight::Off => "Off",
+        PanelLight::Dimmed => "Dim",
+        PanelLight::Breathing => "Fade",
+        PanelLight::On => "On",
+    }
+}
+
+/// The next light, going round. `off` says whether being dark is a choice.
+const fn next_light(light: PanelLight, off: bool) -> PanelLight {
+    match light {
+        PanelLight::Off => PanelLight::Dimmed,
+        PanelLight::Dimmed => PanelLight::Breathing,
+        PanelLight::Breathing => PanelLight::On,
+        PanelLight::On if off => PanelLight::Off,
+        PanelLight::On => PanelLight::Dimmed,
+    }
+}
+
+/// The value of a row that shows one of the [`OperatorSettings`], or of the two settings beside
+/// them. `None` for any other row, and for all of them before the first `Configuration`.
+fn operator_value(kind: MenuItemKind, config: &MenuConfig) -> Option<MenuValue> {
+    let light = |light| MenuValue::Text(light_name(light));
+    let settings = config.operator;
+    match kind {
+        MenuItemKind::OneHeater => config.one_heater.map(on_off),
+        MenuItemKind::TeaPump => config.tea_pump.map(on_off),
+        MenuItemKind::LightsOff => settings.map(|s| light(s.light_when_off)),
+        MenuItemKind::LightsHeating => settings.map(|s| light(s.light_when_heating)),
+        MenuItemKind::LightsHot => settings.map(|s| light(s.light_when_hot)),
+        MenuItemKind::BoilerGuard => settings.map(|s| on_off(s.boiler_guard)),
+        MenuItemKind::TeaFill => settings.map(|s| on_off(s.fill_while_dispensing)),
+        MenuItemKind::DisableHeat => settings.map(|s| on_off(s.heat_disabled)),
+        MenuItemKind::HeatNoTank => settings.map(|s| {
+            MenuValue::Text(match s.heat_without_tank {
+                HeatWithoutTank::Off => "Off",
+                HeatWithoutTank::Hot => "Hot",
+                HeatWithoutTank::On => "On",
+            })
+        }),
+        _ => None,
+    }
+}
+
+/// What pressing one of those rows sends: the next value, and only that one setting, so a web page
+/// open on an old copy can't be overtaken by it.
+fn operator_command(kind: MenuItemKind, config: &MenuConfig) -> Option<MachineCommand> {
+    match kind {
+        MenuItemKind::OneHeater => {
+            return config.one_heater.map(|on| MachineCommand::SetHeatingElementInterlock(!on));
+        }
+        MenuItemKind::TeaPump => {
+            return config.tea_pump.map(|on| {
+                MachineCommand::SetWaterDispersalPumpStrategy(
+                    WATER_TAP,
+                    if on {
+                        WaterDispersalPumpStrategy::NoPump
+                    } else {
+                        WaterDispersalPumpStrategy::AlwaysPump(DutyCycle::FULL)
+                    },
+                )
+            });
+        }
+        _ => {}
+    }
+    let settings = config.operator?;
+    let setting = match kind {
+        MenuItemKind::LightsOff => {
+            OperatorSetting::LightWhenOff(next_light(settings.light_when_off, true))
+        }
+        MenuItemKind::LightsHeating => {
+            OperatorSetting::LightWhenHeating(next_light(settings.light_when_heating, true))
+        }
+        MenuItemKind::LightsHot => {
+            OperatorSetting::LightWhenHot(next_light(settings.light_when_hot, false))
+        }
+        MenuItemKind::BoilerGuard => OperatorSetting::BoilerGuard(!settings.boiler_guard),
+        MenuItemKind::TeaFill => {
+            OperatorSetting::FillWhileDispensing(!settings.fill_while_dispensing)
+        }
+        MenuItemKind::DisableHeat => OperatorSetting::HeatDisabled(!settings.heat_disabled),
+        MenuItemKind::HeatNoTank => {
+            OperatorSetting::HeatWithoutTank(match settings.heat_without_tank {
+                HeatWithoutTank::Off => HeatWithoutTank::Hot,
+                HeatWithoutTank::Hot => HeatWithoutTank::On,
+                HeatWithoutTank::On => HeatWithoutTank::Off,
+            })
+        }
+        _ => return None,
+    };
+    Some(MachineCommand::Operate(Operation::Set(setting)))
+}
+
+/// What "yes" on a confirmation sends.
+pub(crate) fn confirmed(menu: MenuId, ctx: &MenuContext) -> Option<MachineCommand> {
+    let operation = match menu {
+        MenuId::SaveScale if ctx.scale_saved => Operation::ForgetScale,
+        MenuId::SaveScale => Operation::SaveScale,
+        MenuId::ResetToDefaults => Operation::ResetToDefaults,
+        _ => return None,
+    };
+    Some(MachineCommand::Operate(operation))
 }
 
 /// Flip one brew action and send the whole set back.
@@ -1518,10 +1749,26 @@ pub fn value(row: &MenuRow, ctx: &MenuContext) -> Option<MenuValue> {
             | MenuItemKind::ScheduleEnabled
             | MenuItemKind::OpenService
             | MenuItemKind::OpenButtonTest
+            | MenuItemKind::Clock
+            | MenuItemKind::Timezone
+            | MenuItemKind::OpenAdvanced
+            | MenuItemKind::OpenSaveScale
+            | MenuItemKind::FirstStart
             | MenuItemKind::Exit => None,
+            MenuItemKind::LightsOff
+            | MenuItemKind::LightsHeating
+            | MenuItemKind::LightsHot
+            | MenuItemKind::OneHeater
+            | MenuItemKind::BoilerGuard
+            | MenuItemKind::TeaPump
+            | MenuItemKind::TeaFill
+            | MenuItemKind::HeatNoTank
+            | MenuItemKind::DisableHeat => {
+                Some(operator_value(item.kind, &ctx.config).unwrap_or(MenuValue::Text(UNAVAILABLE)))
+            }
             // `n/a` unless the machine is Off, because opening the screen is refused then --
             // `StartFreeBrew`'s rule, inverted.
-            MenuItemKind::OpenServiceScreen(_) => {
+            MenuItemKind::OpenServiceScreen(_) | MenuItemKind::OpenReset => {
                 (ctx.mode != MachineMode::Off).then_some(MenuValue::Text(UNAVAILABLE))
             }
             // Nothing to show on a machine that is on -- it is a door, not a setting, and the
@@ -1574,6 +1821,8 @@ pub fn value(row: &MenuRow, ctx: &MenuContext) -> Option<MenuValue> {
                     _ => actions.tare(),
                 }),
             }),
+            MenuItemKind::OpenSaveScale if ctx.scale_known => None,
+            MenuItemKind::OpenSaveScale => Some(MenuValue::Text(NO_SENSOR)),
             _ if !available => Some(MenuValue::Text(NO_SENSOR)),
             _ => None,
         },
@@ -1781,6 +2030,10 @@ pub enum ExternalScreen {
     /// The pump under the knob, with a target dialled on the panel. `FreeBrewState` is the
     /// model behind it and is already shared between both machines.
     FreeBrew,
+    /// Setting the clock by hand.
+    Clock,
+    /// Choosing the time zone.
+    Timezone,
 }
 
 /// Which of the five data-point switches a row flips.
@@ -1915,7 +2168,7 @@ pub fn activate(row: &MenuRow, ctx: &MenuContext) -> MenuActivation {
             MenuItemKind::BrewTarget => match brew_target(&ctx.config) {
                 Some((_, unit, current)) => MenuActivation::Edit {
                     menu: MenuId::EditBrewTarget,
-                    value: unit_adjustable(unit, current),
+                    value: brew_target_adjustable(unit, current, &ctx.config),
                 },
                 // The mode has no editable target. The value column already reads `n/a`.
                 None => MenuActivation::Refuse,
@@ -1953,7 +2206,8 @@ pub fn activate(row: &MenuRow, ctx: &MenuContext) -> MenuActivation {
             | MenuItemKind::ScaleCalibrate100g
             | MenuItemKind::AutoTare
             | MenuItemKind::AutoTimer
-            | MenuItemKind::AutoDose => {
+            | MenuItemKind::AutoDose
+            | MenuItemKind::OpenSaveScale => {
                 MenuActivation::Refuse
             }
             // Nothing to activate. Refused rather than silently ignored so the press is at
@@ -1983,6 +2237,25 @@ pub fn activate(row: &MenuRow, ctx: &MenuContext) -> MenuActivation {
                 MenuActivation::Enter(MenuId::ServiceScreen(action))
             }
             MenuItemKind::OpenButtonTest => MenuActivation::Enter(MenuId::ButtonTest),
+            MenuItemKind::Clock => MenuActivation::OpenExternal(ExternalScreen::Clock),
+            MenuItemKind::Timezone => MenuActivation::OpenExternal(ExternalScreen::Timezone),
+            MenuItemKind::OpenAdvanced => MenuActivation::Enter(MenuId::Advanced),
+            MenuItemKind::OpenReset if ctx.mode != MachineMode::Off => MenuActivation::Refuse,
+            MenuItemKind::OpenReset => MenuActivation::Enter(MenuId::ResetToDefaults),
+            // The controller decides whether it may start; a hot machine says so on the display.
+            MenuItemKind::FirstStart => MenuActivation::CommandAndClose(MachineCommand::Operate(
+                Operation::StartProcedure(Procedure::FirstStart),
+            )),
+            MenuItemKind::LightsOff
+            | MenuItemKind::LightsHeating
+            | MenuItemKind::LightsHot
+            | MenuItemKind::OneHeater
+            | MenuItemKind::BoilerGuard
+            | MenuItemKind::TeaPump
+            | MenuItemKind::TeaFill
+            | MenuItemKind::HeatNoTank
+            | MenuItemKind::DisableHeat => operator_command(item.kind, &ctx.config)
+                .map_or(MenuActivation::Refuse, MenuActivation::Command),
             MenuItemKind::Exit => MenuActivation::Pop,
         },
 
@@ -1997,6 +2270,16 @@ pub fn activate(row: &MenuRow, ctx: &MenuContext) -> MenuActivation {
         // every `Group::scale_*` wrapper returns `Ok(())` when there is no controller, and a
         // command sent to a disconnected Bluetooth scale is discarded on the far side -- so
         // the press would report nothing and do nothing.
+        //
+        // Saving is asked first, because its answer is about a name and not about the link: a
+        // saved scale that is switched off can still be forgotten.
+        MenuRow::ScaleAction { item, .. } if item.kind == MenuItemKind::OpenSaveScale => {
+            if ctx.scale_known {
+                MenuActivation::Enter(MenuId::SaveScale)
+            } else {
+                MenuActivation::Refuse
+            }
+        }
         MenuRow::ScaleAction { available: false, .. } => MenuActivation::Refuse,
         MenuRow::ScaleAction { item, .. } => match item.kind {
             // The settings. Each flips one bit and writes the whole set back.
@@ -2216,6 +2499,9 @@ pub fn confirm_editor(menu: MenuId, value: f32, config: &MenuConfig) -> Option<M
         | MenuId::ScheduleItem(_)
         | MenuId::Service
         | MenuId::ServiceScreen(_)
+        | MenuId::Advanced
+        | MenuId::SaveScale
+        | MenuId::ResetToDefaults
         | MenuId::ButtonTest => None,
     }
 }
@@ -2237,10 +2523,12 @@ fn panel_origin_adjustable(current: u8, max: u8) -> Adjustable {
 ///
 /// Reuses `parameter_bounds`, which is keyed on [`ParameterUnit`] rather than on any
 /// particular setting -- so the brew targets get the same ranges and steps a routine
-/// parameter of the same unit would, and there is one table rather than two.
-fn unit_adjustable(unit: ParameterUnit, current: f32) -> Adjustable {
+/// parameter of the same unit would, and there is one table rather than two. Except at the low
+/// end: a target of nothing is a brew that doesn't.
+fn brew_target_adjustable(unit: ParameterUnit, current: f32, config: &MenuConfig) -> Adjustable {
     let (min, max, step) = variegated_machine_menu::parameter_bounds(Some(unit));
-    Adjustable::new(current, min, max, step)
+    let lowest = config.brew.map_or(min, |brew| variegated_machine_menu::lowest_target(brew.mode));
+    Adjustable::new(current, min.max(lowest), max, step)
 }
 
 /// A menu stack over this tree, as published and as drawn.

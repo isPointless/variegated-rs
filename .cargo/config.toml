@@ -83,7 +83,8 @@ EMBASSY_EXECUTOR_TASK_ARENA_SIZE="262144"
 # link-time `region FLASH overflowed` rather than a bricked machine -- but it is still a
 # deliberate budget rather than something to discover by trying.
 #
-# **Stockholm only, as the default.** These are Magnus's machines; a machine that needs another
+# **The zones the machine's own panel offers**, which is `PANEL_TIMEZONES` in
+# `variegated-controller-types`; keep the two the same. A machine that needs another
 # zone gets a firmware built with a wider filter. Note that chrono-tz's filtering is documented
 # as *liberal* -- naming a zone pulls in the zones it is linked to -- so the table may contain
 # slightly more than this line names. `variegated-timekeeping`'s host test asserts what is
@@ -99,4 +100,4 @@ EMBASSY_EXECUTOR_TASK_ARENA_SIZE="262144"
 # **Change this in all three copies of this file at once.** Cargo resolves this file from the
 # working directory, and a filter that differs between a root build and a `cd`-in build
 # produces two firmwares with different timezone tables and no way to tell them apart.
-CHRONO_TZ_TIMEZONE_FILTER = "^(Europe/Stockholm|UTC|Etc/UTC)$"
+CHRONO_TZ_TIMEZONE_FILTER = "^(Europe/(Lisbon|Dublin|London|Madrid|Paris|Brussels|Amsterdam|Zurich|Berlin|Rome|Copenhagen|Oslo|Prague|Vienna|Stockholm|Budapest|Warsaw|Athens|Sofia|Bucharest|Helsinki|Istanbul)|Africa/(Johannesburg)|Asia/(Jerusalem|Dubai|Kolkata|Bangkok|Singapore|Hong_Kong|Shanghai|Seoul|Tokyo)|Australia/(Perth|Adelaide|Brisbane|Sydney)|Pacific/(Auckland)|America/(Vancouver|Los_Angeles|Phoenix|Denver|Mexico_City|Chicago|Toronto|New_York|Sao_Paulo)|UTC|Etc/UTC)$"

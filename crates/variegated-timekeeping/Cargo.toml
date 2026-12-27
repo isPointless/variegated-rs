@@ -40,6 +40,8 @@ defmt = { workspace = true, optional = true }
 # `STATE`'s `CriticalSectionRawMutex`. Same note as `variegated-checkin`.
 embassy-time = { workspace = true, features = ["mock-driver"] }
 critical-section = { version = "1.2", features = ["std"] }
+# For the list of zones the machine's panel offers, which the filter has to cover.
+variegated-controller-types = { path = "../variegated-controller-types", default-features = false, features = ["std"] }
 
 # The on-target example rig. Behind a target cfg so a host test build does not try to compile
 # a Cortex-M PAC -- which is what made this crate untestable off-target in the first place.
