@@ -1077,7 +1077,11 @@
         "StopBrewing": 0
       }
     ],
-    "prerequisites": [],
+    "prerequisites": [
+      {
+        "capability": "Weight"
+      }
+    ],
     "shot_annotations": []
   }
 ]

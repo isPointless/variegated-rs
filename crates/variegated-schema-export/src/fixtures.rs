@@ -912,7 +912,7 @@ fn machine_shots() -> Vec<Routine> {
         .map(|slot| ShotPlan::default_for(slot).to_routine(&button_shot_name(slot)))
         .collect();
     shots.push(everything.to_routine("Everything"));
-    shots.push(everything.for_teaching().to_routine("Teaching"));
+    shots.push(variegated_shot_plan::teach::for_teaching(&everything.to_routine("Teaching")).expect("it brews"));
     shots
 }
 

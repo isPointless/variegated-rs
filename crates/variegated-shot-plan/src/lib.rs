@@ -18,6 +18,7 @@
 extern crate alloc;
 
 mod editor;
+pub mod teach;
 
 pub use editor::{Edit, Editor, Field, Outcome, Rows, Screen, ROW_WIDTH};
 
@@ -178,23 +179,6 @@ impl ShotPlan {
         !time_or_volume
     }
 
-    /// Without its *stop shot at*, and with the last step holding instead of ending: what Teach
-    /// runs.
-    pub fn for_teaching(&self) -> Self {
-        let mut plan = self.clone();
-        plan.stop = Until::default();
-        if let Some(last) = plan.steps.last_mut() {
-            // A program keeps what it ramps over; it holds its end value by itself.
-            let over_volume = last.ramps_over_volume();
-            last.until = Until {
-                seconds: last.end.and(last.until.seconds),
-                millilitres: if over_volume { last.until.millilitres } else { None },
-                grams: None,
-            };
-        }
-        plan
-    }
-
     /// Write the plan out as a routine the shot engine runs.
     pub fn to_routine(&self, name: &str) -> Routine {
         let steps = (0..self.steps.len()).map(|index| self.routine_step(index)).collect();
@@ -230,29 +214,16 @@ impl ShotPlan {
     }
 
     fn exits(&self, index: usize) -> Vec<RoutineExit> {
-        let mut exits = Vec::new();
+        // First in every step, so that the shot stops even in the moment a step ends.
+        let mut exits = stop_exits(
+            self.stop.grams.map(number),
+            self.stop.millilitres.map(number),
+            self.stop.seconds.map(number),
+            RoutineStepExitType::Finished,
+        );
         let mut exit = |condition, then| exits.push(RoutineExit::new(condition, then));
         let last = self.steps.len() - 1;
         let step = &self.steps[index];
-
-        // First in every step, so that the shot stops even in the moment a step ends.
-        if let Some(grams) = self.stop.grams {
-            exit(weight_above(grams), RoutineStepExitType::Finished);
-        }
-        if let Some(millilitres) = self.stop.millilitres {
-            let condition = if self.stop.grams.is_some() {
-                StateCondition::InputVolumeAboveWithoutScale(GROUP, number(millilitres))
-            } else {
-                StateCondition::InputVolumeAboveRelativeToStart(GROUP, number(millilitres))
-            };
-            exit(RoutineExitCondition::StateConditionMet(condition), RoutineStepExitType::Finished);
-        }
-        if let Some(seconds) = self.stop.seconds {
-            exit(
-                RoutineExitCondition::AfterDurationRelativeToStart(number(seconds)),
-                RoutineStepExitType::Finished,
-            );
-        }
 
         // Where the shot goes once the value of step `at` is reached.
         let after = |at: usize| {
@@ -548,6 +519,24 @@ fn read_commands(commands: &[RoutineCommand], first: bool) -> Option<PlanStep> {
     Some(step)
 }
 
+/// The exits that end a shot, for each of its steps. The ml next to a weight only count without a
+/// scale.
+fn stop_exits(
+    grams: Option<ParameterValue>,
+    millilitres: Option<ParameterValue>,
+    seconds: Option<ParameterValue>,
+    then: RoutineStepExitType,
+) -> Vec<RoutineExit> {
+    let weight = grams.map(|grams| StateCondition::OutputWeightAbove(GROUP, grams));
+    let volume = millilitres.map(|millilitres| match grams {
+        Some(_) => StateCondition::InputVolumeAboveWithoutScale(GROUP, millilitres),
+        None => StateCondition::InputVolumeAboveRelativeToStart(GROUP, millilitres),
+    });
+    let amounts = weight.into_iter().chain(volume).map(RoutineExitCondition::StateConditionMet);
+    let time = seconds.map(RoutineExitCondition::AfterDurationRelativeToStart);
+    amounts.chain(time).map(|condition| RoutineExit::new(condition, then)).collect()
+}
+
 fn weight_above(grams: u16) -> RoutineExitCondition {
     RoutineExitCondition::StateConditionMet(StateCondition::OutputWeightAbove(GROUP, number(grams)))
 }
@@ -697,21 +686,6 @@ mod tests {
         // A later step's ml ends it too.
         let volume = PlanStep { until: until(None, Some(30), None), ..open };
         assert!(!plan(Until::default(), &[open, volume]).needs_an_end(0));
-    }
-
-    #[test]
-    fn teaching_holds_the_last_step() {
-        let timed = PlanStep { until: until(Some(5), Some(10), None), ..step(Target::Pressure, 30) };
-        let taught = plan(until(Some(40), Some(80), Some(36)), &[timed, timed]).for_teaching();
-        assert_eq!(taught.stop, Until::default());
-        assert_eq!(taught.steps[0], timed);
-        assert!(taught.steps[1].until.is_never());
-        assert!(taught.to_routine("x").steps[1].exits.is_empty());
-
-        let program = PlanStep { end: Some(60), ..timed };
-        let taught = plan(Until::default(), &[program]).for_teaching();
-        assert_eq!(taught.steps[0].until.seconds, Some(5));
-        assert!(taught.to_routine("x").steps[0].exits.is_empty());
     }
 
     /// A web shot of the common shape: its own stop step, descriptions, no limit.

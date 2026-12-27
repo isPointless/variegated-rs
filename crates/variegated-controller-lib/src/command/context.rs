@@ -863,7 +863,7 @@ pub trait MachineCommandContext<'a>: 'a + crate::command::pump::PumpLoopContext 
                 stores::remove_routine(self.routine_repository(), index).await
             }
             MachineCommand::UpdateRoutine(index, routine) => {
-                stores::update_routine(self.routine_repository(), index, routine).await
+                stores::update_routine(self.routine_repository(), index, routine).await;
             }
             MachineCommand::AddScheduleItem(item) => {
                 let publish = stores::add_schedule(self.schedule_store(), item).await;

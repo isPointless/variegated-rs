@@ -21,7 +21,7 @@ use crate::command::shot::RefusalReason;
 use crate::routine_prerequisites::has_volume_backup;
 use variegated_hal::gpio::coordinated_dual_heating_element::HeaterLine;
 use variegated_hal::Supervision;
-use variegated_shot_plan::{button_shot_name, ShotPlan, Until};
+use variegated_shot_plan::{button_shot_name, teach, ShotPlan, Until};
 
 /// How often the next planned start is looked up. It changes by the minute at most.
 const NEXT_START_MS: u64 = 5_000;
@@ -49,8 +49,8 @@ pub struct OperatorWiring {
 /// A teach of one of the shot buttons.
 pub(super) struct Teaching {
     slot: u8,
-    /// The shot as it was, with its stop still in it.
-    plan: ShotPlan,
+    /// The shot as it was, with its stop still in it. Made on the panel or on the web page.
+    routine: Routine,
 }
 
 /// How a shot that may miss its scale is to start.
@@ -443,29 +443,26 @@ impl<
     async fn teach_button(&mut self, button: u8) {
         let Some(slot) = button.checked_sub(1).filter(|slot| (*slot as usize) < 4) else { return };
         let stored = self.routine_repository.lock().await.get_routine(button_routine(slot)).await.cloned();
-        let plan = match stored {
-            None => ShotPlan::default_for(slot as usize),
-            Some(routine) => match ShotPlan::from_routine(&routine) {
-                Some(plan) => plan,
-                None => {
-                    self.announce_refusal(RefusalReason::MadeOnWeb);
-                    return;
-                }
-            },
+        let routine = stored.unwrap_or_else(|| {
+            ShotPlan::default_for(slot as usize).to_routine(&button_shot_name(slot as usize))
+        });
+        let Some(teaching) = teach::for_teaching(&routine) else {
+            // Something from the web page that never opens the group.
+            self.announce_refusal(RefusalReason::MadeOnWeb);
+            return;
         };
         if self.refuse_new_shot() {
             return;
         }
-        let routine = plan.for_teaching().to_routine(&button_shot_name(slot as usize));
-        self.launch_routine(button_routine(slot), 0, routine, None).await;
-        self.teaching = Some(Teaching { slot, plan });
+        self.launch_routine(button_routine(slot), 0, teaching, None).await;
+        self.teaching = Some(Teaching { slot, routine });
         self.operator.start_teaching(TeachTarget::Button(button));
     }
 
     /// Store what the shot has reached as the button's new stop, or say that nothing was saved.
     /// The shot itself is ended by the caller.
     pub(super) async fn finish_button_teach(&mut self, good: bool) {
-        let Some(Teaching { slot, mut plan }) = self.teaching.take() else { return };
+        let Some(Teaching { slot, routine }) = self.teaching.take() else { return };
         let whole = |value: f32| (value + 0.5) as u16;
         let seconds = self.brew_start_time.map_or(0.0, |start| start.elapsed().as_millis() as f32 / 1000.0);
         let millilitres = self
@@ -480,18 +477,22 @@ impl<
             .filter(|grams| *grams >= LEAST_WEIGHT_G)
             .map(whole);
         // Without ml there is nothing to fall back on when the scale isn't there.
-        let saved = good && millilitres.is_some();
-        let steps = plan.steps.len() as u8;
-        if saved {
-            plan.stop = Until { seconds: None, millilitres, grams };
-            let routine = plan.to_routine(&button_shot_name(slot as usize));
-            command::stores::update_routine(self.routine_repository, button_routine(slot), routine).await;
-        }
+        let stop = Until { seconds: None, millilitres, grams };
+        let taught = teach::with_stop(&routine, stop).filter(|_| good && millilitres.is_some());
+        let saved = match taught {
+            Some(taught) => {
+                command::stores::update_routine(self.routine_repository, button_routine(slot), taught).await
+            }
+            None => false,
+        };
+        // Counted over the steps that brew, which on the panel are all of them.
+        let brewing = teach::brewing_steps(&routine).unwrap_or_default();
+        let steps = brewing.len() as u8;
         let step = self
             .current_routine
             .as_ref()
-            .and_then(|routine| routine.current_step)
-            .map_or(0, |step| step as u8 + 1)
+            .and_then(|running| running.current_step)
+            .map_or(0, |step| (step + 1).saturating_sub(brewing.start) as u8)
             .min(steps);
         self.operator.finish_teaching(TeachResult {
             target: TeachTarget::Button(slot + 1),

@@ -81,20 +81,20 @@ pub async fn remove_routine<M: RawMutex, R: RoutineRepository>(
     }
 }
 
-/// `UpdateRoutine`.
+/// `UpdateRoutine`. Returns whether it was stored.
 pub async fn update_routine<M: RawMutex, R: RoutineRepository>(
     repository: &Mutex<M, R>,
     index: RoutineIndex,
     routine: Routine,
-) {
+) -> bool {
     match with_timeout(LOCK_TIMEOUT, repository.lock()).await {
-        Ok(mut repo) => {
-            if let Err(e) = repo.update_routine(index, routine).await {
-                log_warn!("Failed to update routine at index {:?}: {}", index, e);
-            }
-        }
+        Ok(mut repo) => match repo.update_routine(index, routine).await {
+            Ok(_) => return true,
+            Err(e) => log_warn!("Failed to update routine at index {:?}: {}", index, e),
+        },
         Err(_) => log_warn!("Failed to acquire routine_repository lock (timeout)"),
     }
+    false
 }
 
 /// `AddScheduleItem`.

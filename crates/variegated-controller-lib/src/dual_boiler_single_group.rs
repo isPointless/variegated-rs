@@ -891,7 +891,9 @@ impl<
             let may_step = self.routine_may_step();
             if let Some(routine) = self.current_routine.as_mut().filter(|_| may_step) {
                 if routine.finished_executing {
-                    self.finish_button_teach(true).await;
+                    // While teaching only a stop that protects the shot is left, and where that
+                    // cut in is not where the shot should end from now on.
+                    self.finish_button_teach(false).await;
                     self.handle_routine_exit(false).await;
                 } else if let Some(status) = self.previous_status.as_ref() {
                     // Detect and record step transitions
