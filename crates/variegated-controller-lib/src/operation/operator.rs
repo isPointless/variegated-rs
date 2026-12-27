@@ -7,12 +7,12 @@
 use super::heating::{HeatingInputs, HeatingPermit, HeatingRules};
 use super::procedure::{COFFEE_FILL_MS, Event, ProcedureInputs, Procedures};
 use super::startup::{StartupInputs, StartupQuestions};
-use super::water::{FillControl, FillInputs, TankWatch};
+use super::water::{FillControl, FillInputs, TankWatch, LONG_FILL_LIMIT_MS};
 use super::{LONGEST_SHOT_MS, REST_BEFORE_SCHEDULED_OFF_MS, SCALE_SILENT_MS};
 use variegated_control_algorithm::pump_guard::{Fault, Outputs};
 use variegated_controller_types::{
     HotWaterStatus, OperationStatus, OperatorRecord, OperatorSetting, OperatorSettings, Procedure,
-    ProcedureStatus, StartupQuestion, TeachResult, TeachTarget, Warning, MAX_HOT_WATER_SECONDS,
+    ProcedureStatus, ServiceAction, StartupQuestion, TeachResult, TeachTarget, Warning, MAX_HOT_WATER_SECONDS,
 };
 
 /// Changes to what is stored wait this long, so that holding a button doesn't write to flash
@@ -64,8 +64,8 @@ pub struct Situation {
     /// The running shot looks at the scale: to end, or to hold its flow.
     pub shot_uses_scale: bool,
 
-    /// Somebody is filling the coffee boiler from the service menu.
-    pub filling_by_hand: bool,
+    /// What runs from the service menu.
+    pub service: Option<ServiceAction>,
 }
 
 /// What the controller has to do. Usually nothing.
@@ -92,7 +92,6 @@ struct Shot {
     opened_at: Option<u64>,
     without_scale: bool,
     lost_scale: bool,
-    away_since: Option<u64>,
     expects_stream: bool,
 }
 
@@ -331,11 +330,17 @@ impl Operator {
         self.run_procedure(at, &mut orders);
         self.watch_shot(at, empty, &mut orders);
         self.watch_hot_water(at, empty, &mut orders);
-        // Nothing measures when the coffee boiler is full, so a forgotten fill ends by the clock.
-        self.filling_since = at.filling_by_hand.then(|| self.filling_since.unwrap_or(now));
-        orders.stop_service |=
-            self.filling_since.is_some_and(|since| now.saturating_sub(since) >= COFFEE_FILL_MS);
-
+        // Nothing measures when the coffee boiler is full, and the steam boiler's level probe may
+        // be the thing that is broken. So a forgotten fill ends by the clock.
+        let fill_limit = match at.service {
+            Some(ServiceAction::BrewBoilerFill) => Some(COFFEE_FILL_MS),
+            Some(ServiceAction::ServiceBoilerFill) => Some(LONG_FILL_LIMIT_MS),
+            _ => None,
+        };
+        self.filling_since = fill_limit.map(|_| self.filling_since.unwrap_or(now));
+        orders.stop_service |= fill_limit
+            .zip(self.filling_since)
+            .is_some_and(|(limit, since)| now.saturating_sub(since) >= limit);
 
         if at.steam_dry == Some(true) && self.record.level_probe_bad {
             // It moves again, so there was nothing wrong with it, or no longer.
@@ -384,7 +389,7 @@ impl Operator {
         let Some(fault) = new else { return };
         orders.stop_shot = at.brewing || at.routine;
         orders.stop_hot_water = at.dispensing;
-        orders.stop_service = at.filling_by_hand;
+        orders.stop_service = at.service.is_some();
         self.fill_blocked = self.filling && !at.brewing && !at.dispensing;
         // Shooting past 9 bar is how a backflush round may end, not something to report.
         if fault == Fault::OverPressure && self.procedures.is_running() {
@@ -476,12 +481,10 @@ impl Operator {
         if at.shot_uses_scale && !shot.without_scale {
             let silent = shot.expects_stream
                 && at.scale_silent_ms.is_some_and(|silent| silent >= SCALE_SILENT_MS);
+            // A scale that is gone reads zero from that moment. Waiting to see whether it comes
+            // back would mean pumping harder and harder at a flow that seems to be nothing.
             let gone = at.scale_connected == Some(false);
-            shot.away_since = if gone { shot.away_since.or(Some(at.now)) } else { None };
-            let gone_long = shot
-                .away_since
-                .is_some_and(|since| at.now.saturating_sub(since) >= SCALE_SILENT_MS);
-            if silent || gone_long {
+            if silent || gone {
                 shot.without_scale = true;
                 shot.lost_scale = true;
                 orders.scale_lost = true;
@@ -705,14 +708,23 @@ mod tests {
 
     #[test]
     fn a_forgotten_fill_from_the_service_menu_ends() {
-        let filling = Situation { on: false, filling_by_hand: true, ..ready() };
+        let filling = Situation { on: false, service: Some(ServiceAction::BrewBoilerFill), ..ready() };
         let mut operator = operator();
         assert!(!run(&mut operator, 0, 300_000, filling).stop_service);
         assert!(run(&mut operator, 300_000, 300_100, filling).stop_service);
-        run(&mut operator, 300_100, 300_200, Situation { filling_by_hand: false, ..filling });
+        run(&mut operator, 300_100, 300_200, Situation { service: None, ..filling });
         assert!(!run(&mut operator, 300_200, 301_000, filling).stop_service);
         let fault = Situation { fault: Some(Fault::PumpStopped), ..filling };
         assert!(run(&mut operator, 301_000, 301_100, fault).stop_service);
+
+        // The steam boiler normally ends by its probe, which may be what is broken.
+        let mut operator = super::tests::operator();
+        let steam = Situation { service: Some(ServiceAction::ServiceBoilerFill), ..filling };
+        assert!(!run(&mut operator, 0, 300_000, steam).stop_service);
+        assert!(run(&mut operator, 300_000, 300_100, steam).stop_service);
+        // Opening a valve has no end of its own.
+        let valve = Situation { service: Some(ServiceAction::OpenTeaSolenoid), ..filling };
+        assert!(!run(&mut operator, 300_100, 900_000, valve).stop_service);
     }
 
     #[test]
@@ -740,7 +752,9 @@ mod tests {
         let mut quiet = operator();
         quiet.shot_started(false);
         assert!(!run(&mut quiet, 0, 5_000, silent).scale_lost);
-        assert!(run(&mut quiet, 5_000, 6_100, Situation { scale_connected: Some(false), ..silent }).scale_lost);
+        // A broken connection is certain, so that is acted on at once.
+        let gone = Situation { now: 5_000, scale_connected: Some(false), ..silent };
+        assert!(quiet.tick(&gone).scale_lost);
     }
 
     #[test]

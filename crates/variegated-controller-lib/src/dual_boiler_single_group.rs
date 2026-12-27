@@ -879,6 +879,13 @@ impl<
 
             // Handle routine execution
             //
+            // A scale that has just gone reads zero. The routine must not take that for a weight.
+            if self.scale_connected() == Some(false)
+                && let Some(routine) = &mut self.current_routine
+            {
+                routine.without_scale = true;
+            }
+
             // Held while the group is still shut: its steps count from the first water.
             let may_step = self.routine_may_step();
             if let Some(routine) = self.current_routine.as_mut().filter(|_| may_step) {
@@ -2103,8 +2110,6 @@ impl<
         self.shot_logger.start_shot(metadata);
         self.previous_routine_step = None;
 
-        // Cleared here rather than only where a routine ends, so a routine started while
-        // a previous one's loss timer was still armed does not inherit it.
         self.current_routine = Some(routine_execution_context);
         variegated_log::emit_event(DebugEvent::RoutineStarted { index: routine_index.to_storage_index() });
     }

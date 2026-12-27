@@ -98,6 +98,15 @@ impl<
 
     // ---- Once per pass ----------------------------------------------------------------
 
+    /// Whether the scale is there. `None` on a machine that has none.
+    pub(super) fn scale_connected(&self) -> Option<bool> {
+        self.peripheral_registry
+            .get_peripheral_status()
+            .peripherals
+            .get(&self.wiring.scale)
+            .map(|scale| scale.is_available)
+    }
+
     /// Read everything the rules look at.
     fn read_situation(&mut self) -> Situation {
         let tank_threshold = self.tank_empty_threshold();
@@ -109,12 +118,7 @@ impl<
             Some(level? < threshold?)
         };
         let now = Self::now();
-        let scale_connected = self
-            .peripheral_registry
-            .get_peripheral_status()
-            .peripherals
-            .get(&self.wiring.scale)
-            .map(|scale| scale.is_available);
+        let scale_connected = self.scale_connected();
         #[cfg(feature = "pwm-steam-valve")]
         let steaming = self.steam_wand.get_steaming_state();
         #[cfg(not(feature = "pwm-steam-valve"))]
@@ -147,7 +151,7 @@ impl<
                 (now as u32).wrapping_sub(self.wiring.last_weight.load(Ordering::Relaxed)) as u64,
             ),
             shot_uses_scale: self.shot_uses_scale(),
-            filling_by_hand: self.service_action == Some(ServiceAction::BrewBoilerFill),
+            service: self.service_action,
         }
     }
 

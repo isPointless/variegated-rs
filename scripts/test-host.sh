@@ -169,6 +169,10 @@ run "variegated-instrumentation" -p variegated-instrumentation --features instru
 # everything it has. The time driver and `critical_section::Impl` its test binary needs to
 # link are dev-dependencies of the crate rather than flags here.
 run "variegated-checkin" -p variegated-checkin "$@"
+
+# Improv is how the Wi-Fi password arrives over Bluetooth, so its decoder reads bytes from
+# anyone in range. The suite feeds it nonsense and checks that it never panics.
+run "variegated-improv-trouble" -p variegated-improv-trouble "$@"
 # No feature flags: this crate's `default` set is empty and its `defmt` is opt-in, so the
 # plain invocation compiles what it has.
 #

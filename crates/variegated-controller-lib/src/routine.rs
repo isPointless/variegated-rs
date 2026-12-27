@@ -829,8 +829,11 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             StateCondition::OutputWeightAbove(idx, pv) if self.without_scale => self
                 .volume_for_weight(self.resolve_value(&pv))
                 .is_some_and(|millilitres| shot_volume(status, idx) >= millilitres),
-            // A cup that is no longer weighed is not an empty cup.
-            StateCondition::OutputWeightBelow(_, _) if self.without_scale => false,
+            // A cup that is no longer weighed is not an empty cup. Before the shot has begun this
+            // is a step waiting for the scale to read zero, and there is nothing to wait for.
+            StateCondition::OutputWeightBelow(idx, _) if self.without_scale => {
+                status.get_group_status(idx).is_none_or(|group| group.current_brew.is_none())
+            }
             StateCondition::InputVolumeAboveWithoutScale(idx, pv) => {
                 self.without_scale && shot_volume(status, idx) > self.resolve_value(&pv)
             }
@@ -2341,6 +2344,19 @@ mod shot_plan_engine_tests {
         context.step(&status(95.0, Some(36.5)), None);
         assert!(context.finished_executing);
         assert_eq!(context.volume_at_final_weight, Some(95.0));
+    }
+
+    #[test]
+    fn without_a_scale_there_is_no_waiting_for_zero() {
+        let mut context = running(&weight_shot(None));
+        context.without_scale = true;
+        let below = StateCondition::OutputWeightBelow(0, ParameterValue::Static(0.1));
+        // During the shot a reading of zero only means that nothing is weighing.
+        assert!(!context.state_condition_met(below, &status(20.0, Some(0.0))));
+        // Before it, a step that waits for the scale to be tared would wait forever.
+        let mut before = Status::new();
+        let _ = before.group_statuses.insert(0, GroupStatus::default());
+        assert!(context.state_condition_met(below, &before));
     }
 
     #[test]

@@ -403,17 +403,22 @@ impl ReadingPublisher {
     }
 }
 
-/// How long a scale may send nothing before it is reconnected.
+/// How long a scale that was sending steadily may send nothing before it is reconnected.
 ///
 /// A link can stay up with nothing coming over it: the scale's own firmware has wedged, or a
 /// subscription was lost. The last weight would then stand as if it were live.
-const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+const STEADY_SILENCE_LIMIT: Duration = Duration::from_secs(5);
 
-/// Where the doubling stops; see `silence_limit` in [`run_scale_slot`].
-const SILENCE_LIMIT_MAX: Duration = Duration::from_secs(60);
+/// The same for any other scale. Some only speak when the weight changes, and are quiet without
+/// anything being wrong: before the first drop falls, for instance. Reconnecting one of those in
+/// the middle of a shot would take the scale away from it.
+const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 
-/// How long a scale must have been heard for its earlier silences to be forgotten.
-const SILENCE_FORGIVEN_AFTER: Duration = Duration::from_secs(30);
+/// Sending without a gap for this long is what makes a scale a steady one.
+const STEADY_AFTER: Duration = Duration::from_secs(10);
+
+/// The longest pause that is not a gap.
+const STEADY_GAP: Duration = Duration::from_secs(1);
 
 /// Whether the inner loop should keep going or tear the link down.
 enum Step {
@@ -450,12 +455,6 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
         1,
     >,
 ) {
-    // How long the scale may send nothing before the link is dropped and made again.
-    //
-    // Doubled each time that changes nothing: a scale that only speaks when the weight changes
-    // is quiet without anything being wrong, and must not be reconnected every five seconds.
-    let mut silence_limit = SILENCE_LIMIT;
-
     loop {
         if !handle.register_device(address).is_connected().await {
             status::set_slot_connected(slot, false);
@@ -521,7 +520,8 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
                     // Anything the scale sends counts, not only weights: what is being asked is
                     // whether it is still there.
                     let mut last_heard = Instant::now();
-                    let session_start = last_heard;
+                    // Since when it has been sending without a gap.
+                    let mut steady_since = last_heard;
 
                     loop {
                         // Bound before matching, deliberately. The `select3` future holds a
@@ -542,11 +542,11 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
 
                         let step = match event {
                             Either3::First(Ok(sample)) => {
-                                last_heard = Instant::now();
-                                // Talking for a while: whatever made it go quiet has passed.
-                                if last_heard - session_start > SILENCE_FORGIVEN_AFTER {
-                                    silence_limit = SILENCE_LIMIT;
+                                let now = Instant::now();
+                                if now - last_heard > STEADY_GAP {
+                                    steady_since = now;
                                 }
+                                last_heard = now;
                                 publish_sample::<P>(&mut publisher, &mut flow, sample);
                                 Step::Continue
                             }
@@ -555,13 +555,17 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
                                 Step::Break
                             }
                             Either3::Second(_) => {
+                                let silence_limit = if last_heard - steady_since >= STEADY_AFTER {
+                                    STEADY_SILENCE_LIMIT
+                                } else {
+                                    SILENCE_LIMIT
+                                };
                                 if last_heard.elapsed() >= silence_limit {
                                     log_warn!(
                                         "{} scale has been silent for {} s, reconnecting",
                                         protocol.name(),
                                         silence_limit.as_secs()
                                     );
-                                    silence_limit = (silence_limit * 2).min(SILENCE_LIMIT_MAX);
                                     // The manager still believes in this link, so it has to be
                                     // told; it reconnects by itself once the link is down.
                                     let _ = handle
