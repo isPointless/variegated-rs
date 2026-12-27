@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(variegated_postcard_schema::PostcardSchema))]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RoutineExitCondition {
     Always,
     Never,
@@ -18,7 +18,7 @@ pub enum RoutineExitCondition {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(variegated_postcard_schema::PostcardSchema))]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RoutineStepExitType {
     NextStep,
     JumpToStep(u32),
@@ -28,7 +28,7 @@ pub enum RoutineStepExitType {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(variegated_postcard_schema::PostcardSchema))]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RoutineCommand {
     // Direct pass-through for non-parameterizable commands
     StartBrewing(GroupIndex),
@@ -92,11 +92,19 @@ pub enum RoutineCommand {
     /// rather than harmful: `finally` runs before the configuration restore, so the restore
     /// has the last word and the routine's limit is undone whether or not it is mentioned.
     ClearGroupLimit(GroupIndex),
+
+    /// Move a target in a straight line over water instead of over time: from the third value to
+    /// the fourth while the shot goes from where this step started to the fifth, in ml since the
+    /// start of the shot. Then it stays there.
+    ///
+    /// The mode names what is held: `Pressure`, `GroupFlowRate` or `FixedDutyCycle`. Appended
+    /// last, so that every stored routine still decodes.
+    RampGroupTargetOverVolume(GroupIndex, GroupBrewControlMode, ParameterValue, ParameterValue, ParameterValue),
 }
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(variegated_postcard_schema::PostcardSchema))]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoutineExit {
     pub condition: RoutineExitCondition,
     pub then: RoutineStepExitType,
@@ -105,7 +113,7 @@ pub struct RoutineExit {
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(variegated_postcard_schema::PostcardSchema))]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoutineStep {
     pub entry_command: Vec<RoutineCommand>,
     pub exits: Vec<RoutineExit>,

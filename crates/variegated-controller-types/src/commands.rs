@@ -403,6 +403,12 @@ pub enum MachineCommand {
     /// A no-op when no routine is running, which is what a press racing a routine's own end
     /// finds.
     TakeOverRoutine,
+
+    /// Everything the on-machine controls added: settings, procedures, teaching, power-up
+    /// questions. A machine without them refuses it as one.
+    ///
+    /// Appended last, as every variant here has to be: postcard sends the position, not the name.
+    Operate(crate::operation::Operation),
 }
 
 impl MachineCommand {
@@ -486,6 +492,7 @@ impl MachineCommand {
             MachineCommand::SetTankConfiguration(_, _) => "SetTankConfiguration",
             MachineCommand::SetServiceAction(_) => "SetServiceAction",
             MachineCommand::TakeOverRoutine => "TakeOverRoutine",
+            MachineCommand::Operate(_) => "Operate",
         }
     }
 }
@@ -581,6 +588,7 @@ impl defmt::Format for MachineCommand {
             }
             MachineCommand::SetServiceAction(action) => defmt::write!(f, "SetServiceAction({:?})", action),
             MachineCommand::TakeOverRoutine => defmt::write!(f, "TakeOverRoutine"),
+            MachineCommand::Operate(operation) => defmt::write!(f, "Operate({})", operation),
         }
     }
 }

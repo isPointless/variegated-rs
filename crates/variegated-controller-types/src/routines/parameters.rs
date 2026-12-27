@@ -317,7 +317,7 @@ pub enum DerivedFormula {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(variegated_postcard_schema::PostcardSchema))]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StateCondition {
     Brewing(GroupIndex),
     NotBrewing(GroupIndex),
@@ -377,4 +377,11 @@ pub enum StateCondition {
     /// **Reached, not equal to** -- see [`ShotState::reached`]. Waiting for exactly a phase
     /// would hang when the machine passes through it between evaluations.
     ShotStateReached(GroupIndex, ShotState),
+
+    /// Millilitres since the start of the shot, but only once this shot has to do without a
+    /// scale. The stand-in for an `OutputWeightAbove` next to it.
+    ///
+    /// Not `InputVolumeAboveRelativeToStart`: that one always counts, so next to a weight stop it
+    /// would end the shot early whenever the volume came first.
+    InputVolumeAboveWithoutScale(GroupIndex, ParameterValue),
 }

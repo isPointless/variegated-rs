@@ -1,0 +1,21 @@
+[package]
+name = "variegated-shot-plan"
+version = "0.1.0"
+edition = "2024"
+description = "The simple shot -- steps with a target, a limit and an end -- that the machine's own panel can teach and edit"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+heapless.workspace = true
+# `default-features = false` for the reason `variegated-menu-content` gives: the default set
+# pulls defmt in, and this crate is used by both the controller and the panel, and tested on a
+# host.
+variegated-controller-types = { version = "0.1.0", path = "../variegated-controller-types", default-features = false }
+
+[features]
+default = []
+defmt = ["variegated-controller-types/defmt", "heapless/defmt"]
+
+[dev-dependencies]
+variegated-controller-types = { version = "0.1.0", path = "../variegated-controller-types", default-features = false, features = ["std", "serde"] }
+postcard = { workspace = true, features = ["alloc"] }

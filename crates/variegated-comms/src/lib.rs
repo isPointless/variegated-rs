@@ -1167,7 +1167,7 @@ pub async fn esp_transceiver_main<M: embassy_sync::blocking_mutex::raw::RawMutex
                                     let output = last_sent_config.lock(|cell| {
                                         cell.borrow().as_ref().map(|boxed_config| {
                                             let response = ApplicationProcessorToCommsProcessorMessage::BluetoothPeripherals(
-                                                boxed_config.bluetooth_peripherals.clone(),
+                                                boxed_config.bluetooth_connections(),
                                             );
                                             to_allocvec_cobs(&response).ok()
                                         })
@@ -1460,7 +1460,7 @@ pub async fn esp_transceiver_main<M: embassy_sync::blocking_mutex::raw::RawMutex
                 let bluetooth_changed = last_sent_config.lock(|cell| {
                     cell.borrow()
                         .as_ref()
-                        .map(|previous| previous.bluetooth_peripherals != config.bluetooth_peripherals)
+                        .map(|previous| previous.bluetooth_connections() != config.bluetooth_connections())
                         .unwrap_or(true)
                 });
 
@@ -1481,7 +1481,7 @@ pub async fn esp_transceiver_main<M: embassy_sync::blocking_mutex::raw::RawMutex
 
                     if bluetooth_changed {
                         let response = ApplicationProcessorToCommsProcessorMessage::BluetoothPeripherals(
-                            config.bluetooth_peripherals.clone(),
+                            config.bluetooth_connections(),
                         );
                         if let Ok(output) = to_allocvec_cobs(&response) {
                             let _ = tx_sender.send(output).await;

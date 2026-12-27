@@ -5978,6 +5978,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "variegated-shot-plan"
+version = "0.1.0"
+dependencies = [
+ "heapless 0.9.3",
+ "postcard",
+ "variegated-controller-types",
+]
+
+[[package]]
 name = "variegated-shot-upload"
 version = "0.1.0"
 dependencies = [

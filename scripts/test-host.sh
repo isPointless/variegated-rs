@@ -132,6 +132,9 @@ run "variegated-menu-content" -p variegated-menu-content "$@"
 # Out of `variegated-controller-lib` so the menus can reach it without that crate's
 # `embassy-time`; its tests came with it.
 run "variegated-routine-prerequisites" -p variegated-routine-prerequisites "$@"
+# The shot as the panel shows and edits it, and its translation to and from a stored routine. A
+# mistake there would not crash anything; it would quietly change somebody's shot.
+run "variegated-shot-plan" -p variegated-shot-plan "$@"
 # The GS3's panel: its geometry, type scale, palette, five states and shot trace.
 #
 # `--features fixtures` is not optional. The two assertions this suite exists for -- that no

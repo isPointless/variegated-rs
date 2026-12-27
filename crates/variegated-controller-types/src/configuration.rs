@@ -48,6 +48,17 @@ pub struct Configuration {
     ///
     /// **Scheduling only.** Every log timestamp stays UTC regardless of this.
     pub timezone: TimezoneSetting,
+    /// The settings the on-machine controls added. Appended last: postcard is positional.
+    ///
+    /// `None` on a machine without them, which is what tells a client to leave them out.
+    pub operator: Option<OperatorSettings>,
+    /// A scale the machine picked by itself and has not been told to keep.
+    ///
+    /// Not in `bluetooth_peripherals`, which is what is stored. See
+    /// [`Configuration::bluetooth_connections`] for the list to connect to.
+    pub temporary_scale: Option<BluetoothPeripheralAssociation>,
+    /// Scales are let go so they can fall asleep, because the machine is off.
+    pub scales_released: bool,
 }
 
 /// What the browser is allowed to know about the shot-upload configuration.
@@ -124,7 +135,25 @@ impl Configuration {
             shot_upload: ShotUploadView::default(),
             // Empty is UTC, which is what an unconfigured machine keeps time in.
             timezone: TimezoneSetting::default(),
+            operator: None,
+            temporary_scale: None,
+            scales_released: false,
         }
+    }
+
+    /// The peripherals to connect to right now: what is stored, without the scales while the
+    /// machine is off, and with the scale it picked by itself.
+    pub fn bluetooth_connections(&self) -> BluetoothPeripheralList {
+        let mut list: BluetoothPeripheralList = self
+            .bluetooth_peripherals
+            .iter()
+            .filter(|peripheral| !(self.scales_released && peripheral.driver.is_scale()))
+            .cloned()
+            .collect();
+        if let Some(scale) = self.temporary_scale.as_ref().filter(|_| !self.scales_released) {
+            let _ = list.push(scale.clone());
+        }
+        list
     }
 
     // Boiler configuration methods

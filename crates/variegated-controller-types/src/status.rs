@@ -139,6 +139,10 @@ pub struct Status {
     /// questions, and answering them all here would make a FAT32 card indistinguishable
     /// from an empty slot -- a distinction the SD self-test exists to preserve.
     pub sd_card_present: Option<bool>,
+    /// The on-machine controls: warnings, procedures, power-up questions, heater pulses.
+    ///
+    /// Appended last because postcard is positional. All empty on a machine without them.
+    pub operation: OperationStatus,
 //    pub environmental_temperature_sensors: FnvIndexMap<EnvironmentalSensorId, TemperatureType, MAX_ENVIRONMENTAL_TEMPERATURE_SENSORS>, // Up to 8 external sensors
 }
 
@@ -159,6 +163,7 @@ impl Status {
             bluetooth: BluetoothScanStatus::default(),
             pending_shot_annotations: ShotAnnotations::new(),
             sd_card_present: None,
+            operation: OperationStatus::default(),
 //            environmental_temperature_sensors: FnvIndexMap::new(),
         }
     }
@@ -398,6 +403,9 @@ impl defmt::Format for Status {
         }
         if let Some(present) = self.sd_card_present {
             defmt::write!(f, ", sd_card:{}", present);
+        }
+        if !self.operation.warnings.is_empty() || self.operation.procedure.is_some() {
+            defmt::write!(f, ", {}", self.operation);
         }
 
         defmt::write!(f, " }}");
