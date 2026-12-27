@@ -26,6 +26,8 @@ pub enum ServiceRefusal {
     NotFitted,
     /// The operation pumps, and the tank interlock blocks water operations.
     TankEmpty,
+    /// Opening the group without the pump would empty the coffee boiler.
+    BoilerGuard,
 }
 
 impl ServiceRefusal {
@@ -36,6 +38,7 @@ impl ServiceRefusal {
             ServiceRefusal::Busy => "service_busy",
             ServiceRefusal::NotFitted => "service_not_fitted",
             ServiceRefusal::TankEmpty => "service_water_tank_low",
+            ServiceRefusal::BoilerGuard => "service_boiler_guard",
         }
     }
 }
@@ -47,6 +50,8 @@ pub struct ServiceGate {
     pub busy: bool,
     /// `interlocks::should_block_water_operation`'s answer, with no routine running.
     pub tank_blocks: bool,
+    /// The machine only opens its group with the pump turning.
+    pub boiler_guard: bool,
 }
 
 /// Why `action` may not run in `gate`, or `None` if it may.
@@ -63,6 +68,9 @@ pub fn refusal(action: ServiceAction, gate: ServiceGate) -> Option<ServiceRefusa
     if action.pumps() && gate.tank_blocks {
         return Some(ServiceRefusal::TankEmpty);
     }
+    if action == ServiceAction::OpenBrewSolenoid && gate.boiler_guard {
+        return Some(ServiceRefusal::BoilerGuard);
+    }
     None
 }
 
@@ -70,7 +78,8 @@ pub fn refusal(action: ServiceAction, gate: ServiceGate) -> Option<ServiceRefusa
 mod tests {
     use super::*;
 
-    const OFF: ServiceGate = ServiceGate { mode: MachineMode::Off, busy: false, tank_blocks: false };
+    const OFF: ServiceGate =
+        ServiceGate { mode: MachineMode::Off, busy: false, tank_blocks: false, boiler_guard: false };
 
     #[test]
     fn every_action_runs_on_an_idle_machine_that_is_off() {
@@ -104,5 +113,16 @@ mod tests {
         assert_eq!(refusal(ServiceAction::ServiceBoilerFill, gate), Some(ServiceRefusal::TankEmpty));
         assert_eq!(refusal(ServiceAction::OpenBrewSolenoid, gate), None);
         assert_eq!(refusal(ServiceAction::OpenTeaSolenoid, gate), None);
+    }
+
+    /// Filling through the group runs the pump, so only the bare solenoid is refused.
+    #[test]
+    fn the_boiler_guard_refuses_an_open_group_without_the_pump() {
+        let gate = ServiceGate { boiler_guard: true, ..OFF };
+        for action in ServiceAction::ALL {
+            let expected =
+                (action == ServiceAction::OpenBrewSolenoid).then_some(ServiceRefusal::BoilerGuard);
+            assert_eq!(refusal(action, gate), expected);
+        }
     }
 }

@@ -5717,6 +5717,7 @@ dependencies = [
  "variegated-adc-tools",
  "variegated-ads124s08",
  "variegated-checkin",
+ "variegated-control-algorithm",
  "variegated-controller-types",
  "variegated-fdc1004",
  "variegated-gravity-driver",

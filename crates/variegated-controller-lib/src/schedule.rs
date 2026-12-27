@@ -12,7 +12,7 @@ use embedded_storage_async::nor_flash::MultiwriteNorFlash;
 use sequential_storage::cache::Cache;
 use sequential_storage::map::{MapConfig, MapStorage};
 use crate::flash::BorrowedFlash;
-use variegated_controller_types::{MachineCommand, ScheduleItem};
+use variegated_controller_types::{MachineCommand, MachineMode, ScheduleAction, ScheduleItem};
 use variegated_timekeeping::TimeKeeper;
 
 /// Does `trigger` fire at `time`?
@@ -285,6 +285,22 @@ pub trait ScheduleStore {
         }
 
         next_schedule
+    }
+
+    /// When a schedule next switches the machine on. Those that only switch it off don't count.
+    async fn get_next_switch_on(&mut self) -> Option<variegated_timekeeping::DateTimeInZone> {
+        let now = TimeKeeper::now_local()?;
+        self.get_schedules()
+            .await
+            .filter(|schedule| schedule.trigger_at.enabled)
+            .filter(|schedule| {
+                schedule
+                    .commands
+                    .iter()
+                    .any(|action| matches!(action, ScheduleAction::SetMachineMode(MachineMode::On)))
+            })
+            .filter_map(|schedule| calculate_next_trigger(&schedule.trigger_at, now))
+            .reduce(|first, other| if other < first { other } else { first })
     }
 
     /// Every schedule that fires at `time`, with the index it is stored under.

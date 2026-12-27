@@ -158,6 +158,11 @@ impl<'a, M: RawMutex> SingleBoilerServiceMechanism<'a, M> {
 
 #[async_trait]
 impl<'a, M: RawMutex + Sync> ServiceMechanism for SingleBoilerServiceMechanism<'a, M> {
+    /// This machine has no pump guard.
+    async fn supervise(&mut self, _supervision: crate::Supervision) -> crate::SupervisionReport {
+        crate::SupervisionReport::default()
+    }
+
     async fn set_operation(&mut self, operation: Option<ServiceAction>) -> Result<(), ServiceMechanismError> {
         let mut mechanism = self.mechanism.lock().await;
         match operation {

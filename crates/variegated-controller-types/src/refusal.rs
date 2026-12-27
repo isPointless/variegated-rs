@@ -29,6 +29,12 @@ pub enum RefusalReason {
     /// `water_tap_` and `run_routine_water_tank_low` -- which is where the distinction is
     /// actually worth having.
     TankEmpty,
+    /// Something else has the machine: a shot, hot water, a procedure or an open question.
+    Busy,
+    /// The shot ends on a weight only, and there is no scale to weigh it.
+    NoScale,
+    /// The shot uses more than the machine's own shot plan can hold, so it is not touched there.
+    MadeOnWeb,
 }
 
 impl RefusalReason {
@@ -39,6 +45,9 @@ impl RefusalReason {
             RefusalReason::NoReading => "no scale reading to take",
             RefusalReason::NothingOnScale => "the scale reads nothing on it",
             RefusalReason::TankEmpty => "the supply tank is empty",
+            RefusalReason::Busy => "the machine is busy",
+            RefusalReason::NoScale => "no scale for a shot that ends on weight",
+            RefusalReason::MadeOnWeb => "the shot can only be changed on the web page",
         }
     }
 }

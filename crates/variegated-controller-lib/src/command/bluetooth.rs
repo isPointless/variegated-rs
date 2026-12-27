@@ -19,7 +19,7 @@ use variegated_controller_types::bluetooth::{
 use variegated_controller_types::PeripheralId;
 use variegated_log::{log_info, log_warn};
 
-use crate::{BLUETOOTH_SCAN_DURATION_MS, BLUETOOTH_SCAN_SLACK_MS};
+use crate::BLUETOOTH_SCAN_SLACK_MS;
 
 /// Whether the caller should write the association list to its store.
 ///
@@ -101,6 +101,7 @@ pub fn start_scan<M: RawMutex>(
     deadline: &mut Option<Instant>,
     sender: Option<Sender<'_, M, u16, 2>>,
     busy: bool,
+    duration_ms: u16,
 ) {
     if busy {
         log_warn!("Refusing Bluetooth scan: machine is busy");
@@ -114,7 +115,7 @@ pub fn start_scan<M: RawMutex>(
         return;
     };
 
-    match sender.try_send(BLUETOOTH_SCAN_DURATION_MS) {
+    match sender.try_send(duration_ms) {
         Ok(()) => {
             log_info!("Starting Bluetooth scan");
             status.blocked = false;
@@ -127,7 +128,7 @@ pub fn start_scan<M: RawMutex>(
             *deadline = Some(
                 Instant::now()
                     + Duration::from_millis(
-                        BLUETOOTH_SCAN_DURATION_MS as u64 + BLUETOOTH_SCAN_SLACK_MS,
+                        duration_ms as u64 + BLUETOOTH_SCAN_SLACK_MS,
                     ),
             );
         }
@@ -533,7 +534,7 @@ mod tests {
         let mut deadline = None;
 
         start_scan::<embassy_sync::blocking_mutex::raw::NoopRawMutex>(
-            &mut status, &mut deadline, None, true,
+            &mut status, &mut deadline, None, true, 8_000,
         );
 
         assert!(status.blocked);
@@ -548,7 +549,7 @@ mod tests {
         let mut deadline = None;
 
         start_scan::<embassy_sync::blocking_mutex::raw::NoopRawMutex>(
-            &mut status, &mut deadline, None, false,
+            &mut status, &mut deadline, None, false, 8_000,
         );
 
         assert!(status.blocked);
@@ -569,7 +570,7 @@ mod tests {
         status.blocked = true;
         let mut deadline = None;
 
-        start_scan(&mut status, &mut deadline, Some(channel.sender()), false);
+        start_scan(&mut status, &mut deadline, Some(channel.sender()), false, 8_000);
 
         assert!(status.scanning);
         assert!(!status.blocked);

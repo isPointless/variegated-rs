@@ -23,6 +23,7 @@
 
 use alloc::boxed::Box;
 use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 use async_trait::async_trait;
 use variegated_log::{log_info, log_warn};
 use embassy_sync::blocking_mutex::raw::{NoopRawMutex, RawMutex};
@@ -97,6 +98,9 @@ pub struct BluetoothScale<'a, M: RawMutex, const N: usize, const UPDATE_CHAN_SIZ
     /// Output battery level watch sender, if anything is listening
     battery_sender: Option<WatchSender<'a, NoopRawMutex, SensorReading<BatteryLevelType>, N>>,
 
+    /// When the last weight arrived, for a consumer that has to know whether they still come
+    last_weight: Option<&'static AtomicU32>,
+
     /// Signal for connection status (used by status provider)
     connected_signal: Option<&'a Signal<NoopRawMutex, bool>>,
 
@@ -119,6 +123,7 @@ impl<'a, M: RawMutex, const N: usize, const UPDATE_CHAN_SIZE: usize>
             weight_sender,
             flow_sender,
             battery_sender: None,
+            last_weight: None,
             connected_signal: None,
             is_connected: false,
         }
@@ -126,6 +131,15 @@ impl<'a, M: RawMutex, const N: usize, const UPDATE_CHAN_SIZE: usize>
 
     pub fn with_connected_signal(mut self, signal: &'a Signal<NoopRawMutex, bool>) -> Self {
         self.connected_signal = Some(signal);
+        self
+    }
+
+    /// Note the time of every weight, in milliseconds since boot.
+    ///
+    /// A `Watch` keeps its last value, so a scale that went silent looks exactly like one with
+    /// nothing changing on it. The link itself takes seconds to be declared lost.
+    pub fn with_last_weight(mut self, last_weight: &'static AtomicU32) -> Self {
+        self.last_weight = Some(last_weight);
         self
     }
 
@@ -200,6 +214,10 @@ impl<'a, M: RawMutex, const N: usize, const UPDATE_CHAN_SIZE: usize>
     fn publish_reading(&self, endpoint: u8, value: f32) {
         match endpoint {
             BLUETOOTH_SCALE_ENDPOINT_WEIGHT => {
+                if let Some(last_weight) = self.last_weight {
+                    // Wraps after 49 days, which `wrapping_sub` on the reading side allows for.
+                    last_weight.store(embassy_time::Instant::now().as_millis() as u32, Ordering::Relaxed);
+                }
                 if let Some(ref sender) = self.weight_sender {
                     sender.send(SensorReading {
                         raw: value,

@@ -71,6 +71,7 @@
 extern crate alloc;
 
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, TimeZone, Timelike, Utc, Weekday};
 #[cfg(feature = "named-timezones")]
 use chrono_tz::Tz;
@@ -342,6 +343,9 @@ static STATE: Mutex<CriticalSectionRawMutex, RefCell<Option<TimeKeeperState>>> =
 /// singular by construction.
 static AUTHORITATIVE_SET: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+/// Whether an outside source has supplied the time since boot.
+static AUTHORITATIVE_KNOWN: AtomicBool = AtomicBool::new(false);
+
 /// TimeKeeper singleton for managing system time.
 ///
 /// This zero-sized type provides static methods for accessing and manipulating
@@ -433,8 +437,24 @@ impl TimeKeeper {
     /// wants a threshold can compare before and after.
     pub fn set_time_authoritative(datetime: DateTime<Utc>) -> Result<()> {
         Self::set_time(datetime)?;
+        AUTHORITATIVE_KNOWN.store(true, Ordering::Relaxed);
         AUTHORITATIVE_SET.signal(());
         Ok(())
+    }
+
+    /// Set the time as entered by a person.
+    ///
+    /// Raises the same signal, because the hardware clock has to take this over too. It does not
+    /// count as authoritative: a person reads a watch, and the network may still correct it.
+    pub fn set_time_by_hand(datetime: DateTime<Utc>) -> Result<()> {
+        Self::set_time(datetime)?;
+        AUTHORITATIVE_SET.signal(());
+        Ok(())
+    }
+
+    /// Whether [`set_time_authoritative`](Self::set_time_authoritative) has been called since boot.
+    pub fn is_authoritative() -> bool {
+        AUTHORITATIVE_KNOWN.load(Ordering::Relaxed)
     }
 
     /// Wait until someone calls [`set_time_authoritative`](Self::set_time_authoritative).

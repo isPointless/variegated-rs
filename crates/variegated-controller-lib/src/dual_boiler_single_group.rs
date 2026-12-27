@@ -1,6 +1,9 @@
 
 extern crate alloc;
 
+mod operate;
+pub use operate::OperatorWiring;
+
 use alloc::vec::Vec;
 use variegated_log::{log_error, log_info, log_warn};
 use variegated_controller_types::debug::{name, CheckinDetail, CheckinStatus, DebugEvent};
@@ -20,7 +23,7 @@ use variegated_hal::{Boiler, Group, WaterTap, Tank, PeripheralRegistry};
 #[cfg(feature = "pwm-steam-valve")]
 use variegated_hal::SteamWand;
 use variegated_hal::machine_mechanism::dual_boiler_mechanism::{DualBoilerFillMechanism, LevelHold};
-use variegated_hal::{ServiceMechanism, ServiceMechanismError};
+use variegated_hal::{ServiceMechanism, ServiceMechanismError, SupervisionReport};
 use variegated_controller_types::ServiceAction;
 use variegated_controller_types::{BoilerControlMode, BoilerIndex, BoilerStatus, SteamWandIndex, ValveOpenType, WaterTapIndex, BrewStatus, CommsStatus, Configuration, DutyCycleType, FillConfiguration, FlowRateType, HexadecimalDutyCycleType, InputVolumeType, GroupBrewControlMode, PidParameters, GroupIndex, BrewLimitStatus, GroupStatus, MachineCommand, MachineConfiguration, Output, PumpOutput, RoutineIndex, Status, StorageCommand, WaterLevelType, WaterDispersalPumpStrategy, WaterTapStatus, TankStatus, RoutineParameters, MachineMode, OutputVolumeType};
 use variegated_controller_types::MachineDefinition;
@@ -34,6 +37,9 @@ use crate::command;
 use crate::command::pump::{PumpLoopContext, PumpQuantity};
 use crate::command::MachineCommandContext;
 use crate::command::ConfigurationAccess;
+use crate::operation::auto_scale::AutoScale;
+use crate::operation::operator::{Operator, Situation};
+use crate::operation::volume::CombinedVolume;
 use crate::routine::{RoutineExecutionContext, RoutineRepository};
 use variegated_controller_types::DualBoilerSingleGroupControllerBoilers::{BrewBoiler, SteamBoiler};
 use variegated_controller_types::SingleGroupControllerGroups::SingleGroup;
@@ -372,6 +378,24 @@ pub struct DualBoilerSingleGroupController<
     /// since first drop, and that is the only thing left to compute it from.
     settle_input_volume_at_first_drop: Option<InputVolumeType>,
 
+    /// The on-machine controls: the rules, what they last saw, and what they are connected to.
+    /// See [`operate`].
+    operator: Operator,
+    situation: Situation,
+    wiring: OperatorWiring,
+    /// What the pump guard reported at the end of the last pass.
+    pump_report: SupervisionReport,
+    teaching: Option<operate::Teaching>,
+    auto_scale: AutoScale,
+    next_start: Option<variegated_controller_types::NextStart>,
+    next_start_looked_up: Option<u64>,
+    /// The flow meter's total with the pump filling in between its pulses. The one volume that
+    /// everything here counts with.
+    combined_volume: CombinedVolume,
+    input_volume: Option<InputVolumeType>,
+    /// The two heater settings as last sent to the heater task.
+    heater_settings_sent: Option<(bool, variegated_controller_types::HeatingElementContentionStrategy)>,
+
     /// Where this loop reports its own health. See [`Self::with_checkin`].
     checkin: variegated_checkin::CheckinHandle,
 }
@@ -478,6 +502,8 @@ impl<
             embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
             (),
         >,
+        // The on-machine controls: stored settings, heater outputs, the scale.
+        wiring: OperatorWiring,
     ) -> Self {
         // No configuration is cloned out here any more. The comment that used to sit on those
         // clones said they "will be overridden when the persistent config is loaded from
@@ -589,6 +615,17 @@ impl<
             manual_shot_active: false,
             pending_settle: None,
             settle_input_volume_at_first_drop: None,
+            operator: Operator::new(wiring.record.clone()),
+            situation: Situation::default(),
+            wiring,
+            pump_report: SupervisionReport::default(),
+            teaching: None,
+            auto_scale: AutoScale::default(),
+            next_start: None,
+            next_start_looked_up: None,
+            combined_volume: CombinedVolume::default(),
+            input_volume: None,
+            heater_settings_sent: None,
             checkin: variegated_checkin::CheckinHandle::none(),
         }
     }
@@ -653,6 +690,10 @@ impl<
         configuration.shot_upload = (&self.shot_upload_config).into();
         // From the RAM copy for the same reason as the two above.
         configuration.timezone = self.timezone.clone();
+        configuration.operator = Some(self.operator_settings());
+        configuration.temporary_scale = self.auto_scale.picked().cloned();
+        // Off lets go of the scale, so that it can switch itself off.
+        configuration.scales_released = self.configuration.ephemeral.mode != MachineMode::On;
 
         configuration
     }
@@ -736,6 +777,8 @@ impl<
             }
         };
 
+        self.restore_free_brew();
+
         loop {
             // A scan the comms processor never reported the end of -- because it reset,
             // or the link dropped mid-scan. Latching `scanning` true would disable the
@@ -780,10 +823,16 @@ impl<
                 }
             };
 
-            // Initialize hardware signals with current configuration (only on first iteration)
-            if last_pid_update == Instant::now() {
-                self.interlock_enabled_signal.signal(self.configuration.persistent.machine.heating_element_interlock);
-                self.contention_strategy_signal.signal(self.configuration.persistent.heating_element_contention_strategy);
+            // Compared with what was sent rather than sent once: the stored value has to reach
+            // the heater task at boot, and also when it changes behind this loop's back.
+            let heater_settings = (
+                self.configuration.persistent.machine.heating_element_interlock,
+                self.configuration.persistent.heating_element_contention_strategy,
+            );
+            if self.heater_settings_sent != Some(heater_settings) {
+                self.heater_settings_sent = Some(heater_settings);
+                self.interlock_enabled_signal.signal(heater_settings.0);
+                self.contention_strategy_signal.signal(heater_settings.1);
             }
 
             last_published_configuration = self.publish_configuration_if_changed(last_published_configuration).await;
@@ -834,20 +883,9 @@ impl<
             // processor and a link that merely blips must not cost a shot. See
             // `PREREQUISITE_LOSS_GRACE`. Checked before the step below, so a routine that has
             // lost what it needs does not take one more step on stale readings.
-            if self.current_routine.is_some() {
-                let peripherals = self.peripheral_registry.get_peripheral_status();
-                let missing = self
-                    .current_routine
-                    .as_ref()
-                    .and_then(|routine| {
-                        crate::routine_prerequisites::unmet_prerequisites(
-                            &routine.routine.prerequisites,
-                            self.machine_definition,
-                            &peripherals,
-                        )
-                        .next()
-                        .copied()
-                    });
+            // A lost scale is not one of them: the shot goes on by its ml. See `operate`.
+            if let Some(routine) = self.current_routine.as_ref() {
+                let missing = self.missing_prerequisite(&routine.routine, false);
 
                 match (missing, self.prerequisite_lost_since) {
                     (None, _) => self.prerequisite_lost_since = None,
@@ -857,11 +895,12 @@ impl<
                         {
                             log_warn!(
                                 "Abandoning routine: {:?} has been unavailable for {} ms",
-                                missing.capability,
+                                missing,
                                 since.elapsed().as_millis()
                             );
                             // The cancel path, not the finished one: it runs `finally`, stops
                             // brewing and the tap, and restores the saved configuration.
+                            self.finish_button_teach(false).await;
                             self.handle_routine_exit(true).await;
                             self.prerequisite_lost_since = None;
                         }
@@ -870,8 +909,12 @@ impl<
             }
 
             // Handle routine execution
-            if let Some(routine) = &mut self.current_routine {
+            //
+            // Held while the group is still shut: its steps count from the first water.
+            let may_step = self.routine_may_step();
+            if let Some(routine) = self.current_routine.as_mut().filter(|_| may_step) {
                 if routine.finished_executing {
+                    self.finish_button_teach(true).await;
                     self.handle_routine_exit(false).await;
                 } else if let Some(status) = self.previous_status.as_ref() {
                     // Detect and record step transitions
@@ -910,6 +953,9 @@ impl<
             self.supervise_service_action().await;
             self.update_service_boiler_fill_operation().await;
 
+            // What may heat, fill and pump in this pass, and whatever has to stop.
+            self.run_operator().await;
+
             let next_pid_update = Instant::now();
             let delta_t = (next_pid_update - last_pid_update).as_millis() as f32;
             last_pid_update = next_pid_update;
@@ -920,8 +966,8 @@ impl<
             let pump_output = self.update_group_pump(delta_t).await;
             let _water_tap_output = self.update_water_tap(delta_t).await;
 
-            // Update filling logic
-            self.update_service_boiler_filling().await;
+            // Last, so that the pump guard judges what the loops above have just asked for.
+            self.supervise_pump().await;
 
             // Estimate input flow before the shot state is updated, so both look at one tick's
             // readings. The counter's cumulative total is read here rather than its rate: the
@@ -937,6 +983,14 @@ impl<
                     input_volume: volume_reading.map(|reading| reading.transformed),
                     brewing: self.group_brewing,
                 },
+            );
+
+            let metered = self.group.get_input_volume();
+            self.input_volume = self.combined_volume.update(
+                next_pid_update.as_millis(),
+                metered,
+                // Without a tacho there is nothing to fill in between the pulses with.
+                self.group.get_pump_rpm().and(self.last_fused_input_flow_rate),
             );
 
             // Update shot state tracking
@@ -1010,7 +1064,7 @@ impl<
 
     // Safety interlock logic
     async fn update_brew_boiler(&mut self, delta_t: f32) -> Output {
-        if !self.brew_boiler_enabled {
+        if !self.brew_boiler_enabled || !self.operator.permit().brew {
             self.brew_boiler.set_heating_element_duty_cycle(DutyCycleType::OFF).await;
             return Output::Off;
         }
@@ -1105,7 +1159,7 @@ impl<
     }
 
     async fn update_steam_boiler(&mut self, delta_t: f32) -> Output {
-        if !self.steam_boiler_enabled {
+        if !self.steam_boiler_enabled || !self.operator.permit().steam {
             self.steam_boiler.set_heating_element_duty_cycle(DutyCycleType::OFF).await;
             return Output::Off;
         }
@@ -1444,47 +1498,6 @@ impl<
         }
     }
 
-    async fn update_service_boiler_filling(&mut self) {
-        if self.configuration.ephemeral.mode != MachineMode::On {
-            // Release the fill rather than only skipping it. A fill running when the machine was
-            // switched off otherwise stayed requested -- nothing else clears `fill_request` --
-            // and the arbitration kept the fill solenoid open and the pump at full, unattended,
-            // with the tank check below no longer running.
-            if let Some(fill_mechanism) = &mut self.fill_mechanism {
-                fill_mechanism.set_fill_state(false, HexadecimalDutyCycleType::OFF).await;
-            }
-            return;
-        }
-
-        // Check tank status before trying to fill. `is_tank_empty` borrows mutably, so it goes
-        // first; the policy flags are read from the live configuration after it.
-        let tank_empty = self.is_tank_empty();
-        let prevent_on_empty = self.configuration.machine_config().prevent_start_on_empty_tank;
-        // `false`, not the stored flag. `allow_continue_on_empty_tank` is a *routine* policy --
-        // a shot whose puck is already wet is better finished than abandoned, which is the
-        // argument `command::interlocks::should_block_water_operation` makes in full -- and a
-        // fill is not a shot. Pumping from a tank that has just read empty is precisely how the
-        // fill pump runs dry, so an in-progress fill stops on the next pass rather than being
-        // allowed to finish. The mechanism already does the right thing when handed `false`;
-        // the policy is decided here, where the word "routine" still means something.
-        let allow_continue = false;
-        let fill_threshold = self.configuration.persistent.steam_boiler.fill_config
-            .as_ref()
-            .and_then(|cfg| cfg.fill_threshold);
-
-        if let Some(fill_mechanism) = &mut self.fill_mechanism {
-            if let Some(current_level) = self.steam_boiler.get_water_level() {
-                fill_mechanism.check_and_fill_if_needed(
-                    current_level,
-                    fill_threshold,
-                    tank_empty,
-                    prevent_on_empty,
-                    allow_continue,
-                ).await;
-            }
-        }
-    }
-
     /// End a service boiler fill once the boiler reads full.
     ///
     /// By the same rule as the automatic fill -- the level held at or above `fill_threshold` for
@@ -1552,7 +1565,7 @@ impl<
         }
 
         let current_brew = self.brew_start_time.map(|start| {
-            let brew_input_volume = match (self.brew_start_input_volume, self.group.get_input_volume()) {
+            let brew_input_volume = match (self.brew_start_input_volume, self.input_volume) {
                 (Some(start_volume), Some(current_volume)) => Some(current_volume - start_volume),
                 _ => None,
             };
@@ -1561,7 +1574,7 @@ impl<
             // 2. Else if input_volume_at_first_drop exists, use current_input_volume - first_drop_volume
             let output_volume = if let Some(weight) = self.group.get_output_weight() {
                 Some(weight as OutputVolumeType)
-            } else if let (Some(first_drop_vol), Some(current_vol)) = (self.input_volume_at_first_drop, self.group.get_input_volume()) {
+            } else if let (Some(first_drop_vol), Some(current_vol)) = (self.input_volume_at_first_drop, self.input_volume) {
                 Some(current_vol - first_drop_vol)
             } else {
                 None
@@ -1580,7 +1593,7 @@ impl<
             three_way_valve_open: self.group.get_three_way_valve_open(),
             current_brew,
             input_flow_rate: self.group.get_input_flow_rate(),
-            input_volume: self.group.get_input_volume(),
+            input_volume: self.input_volume,
             output_flow_rate: self.group.get_output_flow_rate(),
             output_weight: self.group.get_output_weight(),
             pressure: self.group.get_pressure(),
@@ -1684,6 +1697,7 @@ impl<
             sd_card_present: self
                 .sd_card_present
                 .map(|flag| flag.load(core::sync::atomic::Ordering::Relaxed)),
+            operation: self.operation_status(),
         };
 
         self.status_channel_sender.publish_immediate(status.clone());
@@ -1698,15 +1712,11 @@ impl<
     async fn handle_command(&mut self, command: MachineCommand) {
         defmt::info!("Received command: {:?}", command);
 
+        let Some(command) = self.handle_operator_command(command).await else { return };
         match command {
             MachineCommand::RunRoutine(index, params) => {
-                if self.configuration.ephemeral.mode != MachineMode::On {
-                    log_warn!("Cannot start routine while not in On mode");
-                    return;
-                }
-
                 log_info!("Running routine {} with {} parameters", index, params.as_ref().map(|p| p.len()).unwrap_or(0));
-                self.handle_routine_start(index, params).await;
+                self.handle_routine_start(index, params, operate::WithoutScale::IfItHasVolume).await;
             }
             MachineCommand::CancelRoutine => {
                 self.handle_routine_exit(true).await;
@@ -1750,9 +1760,11 @@ impl<
 
     async fn start_brewing(&mut self) {
         if !self.group_brewing {
-            let current_volume = self.group.get_input_volume();
+            let current_volume = self.input_volume;
             variegated_log::emit_event(DebugEvent::BrewStarted { group: SingleGroup.as_index() });
             self.group_brewing = true;
+            let without_scale = self.current_routine.as_ref().is_some_and(|routine| routine.without_scale);
+            self.operator.shot_started(without_scale);
             self.brew_start_time = Some(Instant::now());
             self.brew_start_input_volume = current_volume;
             self.accumulated_extracted_solids = Some(0.0);
@@ -1807,7 +1819,7 @@ impl<
                 let stopped_at = Instant::now();
                 let brew_time = started_at.elapsed().into();
                 let brew_input_volume = self.brew_start_input_volume.and_then(|start_volume|
-                    self.group.get_input_volume().map(|current| current - start_volume)
+                    self.input_volume.map(|current| current - start_volume)
                 );
                 let output_weight = self.group.get_output_weight();
 
@@ -1821,6 +1833,7 @@ impl<
             }
 
             self.group_brewing = false;
+            self.operator.shot_ended();
             self.brew_start_time = None;
             self.brew_start_input_volume = None;
             self.accumulated_extracted_solids = None;
@@ -1892,7 +1905,7 @@ impl<
             // Captured here rather than inside the tracker: it is the *input* volume, which
             // is the group's to report, and it is only wanted as the baseline for the
             // output-volume derivation below.
-            self.input_volume_at_first_drop = self.group.get_input_volume();
+            self.input_volume_at_first_drop = self.input_volume;
         }
 
         log_info!(
@@ -1969,17 +1982,13 @@ impl<
         }
     }
 
-    async fn handle_routine_start(&mut self, routine_index: RoutineIndex, runtime_params: Option<RoutineParameters>) {
-        if self.current_routine.is_some() {
-            return;
-        }
-
-        // Validate tank status before starting routine
-        if self.should_block_water_operation() {
-            self.note_refusal(
-                "run_routine_water_tank_low",
-                crate::command::shot::RefusalReason::TankEmpty,
-            );
+    async fn handle_routine_start(
+        &mut self,
+        routine_index: RoutineIndex,
+        runtime_params: Option<RoutineParameters>,
+        without_scale: operate::WithoutScale,
+    ) {
+        if self.refuse_new_shot() {
             return;
         }
         let mut repo = self.routine_repository.lock().await;
@@ -1990,122 +1999,144 @@ impl<
         let routine_crc = repo.get_routine_crc(routine_index).await.unwrap_or(0);
 
         if let Some(routine) = routine {
+            // The lock is not needed any more, and what follows may refuse out loud.
+            drop(repo);
             // The backstop, not the gate. Every surface that can start a routine greys out
             // the ones it cannot run, so in normal use this never fires; it catches the
             // debug channel, a scheduled run, and the race where the scale drops between a
             // menu being drawn and the button being pressed.
-            let peripherals = self.peripheral_registry.get_peripheral_status();
-            if let Some(missing) = crate::routine_prerequisites::unmet_prerequisites(
-                &routine.prerequisites,
-                self.machine_definition,
-                &peripherals,
-            )
-            .next()
-            {
-                log_warn!(
-                    "Cannot start routine {}: needs {:?}",
-                    routine_index,
-                    missing.capability
-                );
+            if let Some(missing) = self.missing_prerequisite(&routine, false) {
+                log_warn!("Cannot start routine {}: needs {:?}", routine_index, missing);
                 variegated_log::emit_event(DebugEvent::RoutineRefused {
                     index: routine_index.to_storage_index(),
-                    capability: missing.capability,
+                    capability: missing,
                 });
                 return;
             }
-
-            log_info!("Running routine");
-
-            // Shot attributes and linked parameters, in the order `routine_annotations`
-            // documents: the routine's standing attributes fill blanks only, then any linked
-            // parameter the caller did not supply is seeded from the pending annotations,
-            // then the values actually being run with are written back. All of it before the
-            // metadata below clones `pending_annotations` into the shot log.
-            crate::routine_annotations::apply_static_shot_annotations(
-                &routine,
-                &mut self.pending_annotations,
-            );
-            let runtime_params = crate::routine_annotations::seed_linked_parameters(
-                &routine,
-                runtime_params.clone(),
-                &self.pending_annotations,
-            );
-
-            // Recorded from `runtime_params`, before the context merges the routine's
-            // defaults in -- see `record_linked_parameters` for why the merged map is the
-            // wrong input.
-            crate::routine_annotations::record_linked_parameters(
-                &routine,
-                runtime_params.as_ref(),
-                &mut self.pending_annotations,
-            );
-
-            // Create routine execution context
-            let routine_execution_context = RoutineExecutionContext::new(
-                routine_index,
-                routine_crc,
-                routine.clone(),
-                0u8,
-                self.configuration.clone(),
-                runtime_params
-            );
-
-            // Start shot logging
-            use variegated_controller_types::{ShotLogMetadata, ShotType, ShotStatus, RoutineExecutionMetadata};
-
-            let metadata = ShotLogMetadata {
-                // Copied, not moved: the pending block is only cleared when the shot
-                // ends, so that a shot aborted before it produces a log does not silently
-                // lose the beans and grind the user had already entered.
-                //
-                // Only the user's own annotations. The routine is recorded by
-                // `routine_metadata` just below, in the same block -- duplicating it here
-                // would put a machine-derived fact somewhere a `SetShotAnnotations` could
-                // delete it.
-                annotations: self.pending_annotations.clone(),
-                shot_type: ShotType::Routine,
-                group_index: SingleGroup.as_index(),
-                routine_metadata: Some(RoutineExecutionMetadata {
-                    routine_index,
-                    routine_name: routine.name.clone(),
-                    routine_type: routine.routine_type,
-                    resolved_parameters: routine_execution_context.parameters.clone(),
-                    routine_crc,
-                }),
-                start_time_millis: embassy_time::Instant::now().as_millis(),
-                end_time_millis: None,
-                final_status: ShotStatus::Running,
-                // Filled in by `finish_shot`, from this shot's start `Instant` -- so a
-                // shot that begins before the clock syncs still gets a real start time if
-                // the clock arrives before the shot ends.
-                recorded_at_unix_millis: None,
-                // Filled in by the settle read, `SETTLE_MILLIS` after the pump stops. See
-                // `complete_pending_settle`.
-                final_weight_grams: None,
-                final_volume_ml: None,
-            };
-            // Any shot still waiting for its drips is resolved before this one takes the
-            // slot at the back of the history that the settle read writes to. This path
-            // calls `start_shot` directly rather than through `start_manual_shot_log`, so
-            // it does not inherit that method's flush and has to do it here.
-            self.complete_pending_settle(true).await;
-
-            // A manual brew already in progress hands its log over here rather than
-            // keeping it: `start_shot` closes the open one as `Aborted`, and clearing the
-            // flag is what stops the eventual `stop_brewing` from closing *this* log in its
-            // place. The routine owns the shot from now on.
-            self.manual_shot_active = false;
-            self.shot_logger.start_shot(metadata);
-            self.previous_routine_step = None;
-
-            // Cleared here rather than only where a routine ends, so a routine started while
-            // a previous one's loss timer was still armed does not inherit it.
-            self.prerequisite_lost_since = None;
-            self.current_routine = Some(routine_execution_context);
-            variegated_log::emit_event(DebugEvent::RoutineStarted { index: routine_index.to_storage_index() });
+            // A weight stop without a scale: by its ml, or when somebody said to go ahead.
+            let no_scale = self.situation.scale_connected == Some(false)
+                && crate::routine_prerequisites::ends_on_weight(&routine);
+            if no_scale
+                && without_scale == operate::WithoutScale::IfItHasVolume
+                && self.missing_prerequisite(&routine, true).is_some()
+                && !self.has_volume(routine_index, routine_crc, &routine)
+            {
+                self.note_refusal(
+                    "run_routine_no_scale",
+                    crate::command::shot::RefusalReason::NoScale,
+                );
+                return;
+            }
+            self.launch_routine(routine_index, routine_crc, routine, runtime_params, no_scale).await;
         } else {
             log_error!("Routine not found: {}", routine_index);
         }
+    }
+
+    /// Start a routine that nothing stands in the way of any more.
+    async fn launch_routine(
+        &mut self,
+        routine_index: RoutineIndex,
+        routine_crc: u32,
+        routine: variegated_controller_types::Routine,
+        runtime_params: Option<RoutineParameters>,
+        without_scale: bool,
+    ) {
+        log_info!("Running routine");
+
+        // Shot attributes and linked parameters, in the order `routine_annotations`
+        // documents: the routine's standing attributes fill blanks only, then any linked
+        // parameter the caller did not supply is seeded from the pending annotations,
+        // then the values actually being run with are written back. All of it before the
+        // metadata below clones `pending_annotations` into the shot log.
+        crate::routine_annotations::apply_static_shot_annotations(
+            &routine,
+            &mut self.pending_annotations,
+        );
+        let runtime_params = crate::routine_annotations::seed_linked_parameters(
+            &routine,
+            runtime_params.clone(),
+            &self.pending_annotations,
+        );
+
+        // Recorded from `runtime_params`, before the context merges the routine's
+        // defaults in -- see `record_linked_parameters` for why the merged map is the
+        // wrong input.
+        crate::routine_annotations::record_linked_parameters(
+            &routine,
+            runtime_params.as_ref(),
+            &mut self.pending_annotations,
+        );
+
+        // Create routine execution context
+        let mut routine_execution_context = RoutineExecutionContext::new(
+            routine_index,
+            routine_crc,
+            routine.clone(),
+            0u8,
+            self.configuration.clone(),
+            runtime_params
+        );
+        routine_execution_context.without_scale = without_scale;
+        routine_execution_context.learned_volume = self
+            .operator
+            .record()
+            .learned_volume(routine_index, routine_crc)
+            .map(|millilitres| millilitres as f32);
+
+        // Start shot logging
+        use variegated_controller_types::{ShotLogMetadata, ShotType, ShotStatus, RoutineExecutionMetadata};
+
+        let metadata = ShotLogMetadata {
+            // Copied, not moved: the pending block is only cleared when the shot
+            // ends, so that a shot aborted before it produces a log does not silently
+            // lose the beans and grind the user had already entered.
+            //
+            // Only the user's own annotations. The routine is recorded by
+            // `routine_metadata` just below, in the same block -- duplicating it here
+            // would put a machine-derived fact somewhere a `SetShotAnnotations` could
+            // delete it.
+            annotations: self.pending_annotations.clone(),
+            shot_type: ShotType::Routine,
+            group_index: SingleGroup.as_index(),
+            routine_metadata: Some(RoutineExecutionMetadata {
+                routine_index,
+                routine_name: routine.name.clone(),
+                routine_type: routine.routine_type,
+                resolved_parameters: routine_execution_context.parameters.clone(),
+                routine_crc,
+            }),
+            start_time_millis: embassy_time::Instant::now().as_millis(),
+            end_time_millis: None,
+            final_status: ShotStatus::Running,
+            // Filled in by `finish_shot`, from this shot's start `Instant` -- so a
+            // shot that begins before the clock syncs still gets a real start time if
+            // the clock arrives before the shot ends.
+            recorded_at_unix_millis: None,
+            // Filled in by the settle read, `SETTLE_MILLIS` after the pump stops. See
+            // `complete_pending_settle`.
+            final_weight_grams: None,
+            final_volume_ml: None,
+        };
+        // Any shot still waiting for its drips is resolved before this one takes the
+        // slot at the back of the history that the settle read writes to. This path
+        // calls `start_shot` directly rather than through `start_manual_shot_log`, so
+        // it does not inherit that method's flush and has to do it here.
+        self.complete_pending_settle(true).await;
+
+        // A manual brew already in progress hands its log over here rather than
+        // keeping it: `start_shot` closes the open one as `Aborted`, and clearing the
+        // flag is what stops the eventual `stop_brewing` from closing *this* log in its
+        // place. The routine owns the shot from now on.
+        self.manual_shot_active = false;
+        self.shot_logger.start_shot(metadata);
+        self.previous_routine_step = None;
+
+        // Cleared here rather than only where a routine ends, so a routine started while
+        // a previous one's loss timer was still armed does not inherit it.
+        self.prerequisite_lost_since = None;
+        self.current_routine = Some(routine_execution_context);
+        variegated_log::emit_event(DebugEvent::RoutineStarted { index: routine_index.to_storage_index() });
     }
 
     /// `cancelled` distinguishes the two ways a routine can end. The event is
@@ -2150,6 +2181,7 @@ impl<
                 self.handle_machine_command(cmd).await;
             }
 
+            self.learn_from(&routine);
             self.configuration = routine.saved_configuration.clone();
 
             // Save the restored persistent configuration
@@ -2176,6 +2208,7 @@ impl<
             log_warn!("No routine to take over");
             return;
         };
+        self.finish_button_teach(false).await;
         log_info!("Taking over routine {}; the brew continues", routine.routine_index);
 
         self.configuration = routine.saved_configuration.clone();
@@ -2307,6 +2340,15 @@ impl<
         self.configuration.tank_config(0).and_then(|tank| tank.empty_threshold)
     }
 
+    /// Not the bare reading: that wobbles with every movement of the water.
+    fn is_tank_empty(&mut self) -> bool {
+        self.operator.tank_empty()
+    }
+
+    fn boiler_guard(&self) -> bool {
+        self.boiler_guard_on()
+    }
+
     fn curve_start_time_mut(&mut self) -> &mut Option<Instant> {
         &mut self.curve_start_time
     }
@@ -2365,7 +2407,7 @@ impl<
             Some(weight as OutputVolumeType)
         } else if let (Some(first_drop_vol), Some(current_vol)) = (
             self.settle_input_volume_at_first_drop,
-            self.group.get_input_volume(),
+            self.input_volume,
         ) {
             Some(current_vol - first_drop_vol)
         } else {
@@ -2528,7 +2570,8 @@ impl<
     /// wand when it has one.
     fn is_busy(&self) -> bool {
         let busy =
-            self.group_brewing || self.water_tap_dispensing || self.current_routine.is_some();
+            self.group_brewing || self.water_tap_dispensing || self.current_routine.is_some()
+            || self.operator.procedure_running();
         #[cfg(feature = "pwm-steam-valve")]
         let busy = busy || self.steam_wand.get_steaming_state();
         busy
@@ -2539,6 +2582,9 @@ impl<
     async fn start_brewing(&mut self) {
         if self.configuration.ephemeral.mode != MachineMode::On {
             log_warn!("Cannot start brewing while not in On mode");
+            return;
+        }
+        if self.refuse_if_occupied() {
             return;
         }
 
@@ -2573,6 +2619,9 @@ impl<
     async fn start_water_tap(&mut self) {
         if self.configuration.ephemeral.mode != MachineMode::On {
             log_warn!("Cannot start pumping while not in On mode");
+            return;
+        }
+        if self.refuse_if_occupied() {
             return;
         }
 
@@ -2774,7 +2823,6 @@ impl<
     async fn set_heating_element_interlock(&mut self, enabled: bool) {
         log_info!("Setting heating element interlock: {}", enabled);
         self.configuration.persistent.machine.heating_element_interlock = enabled;
-        self.interlock_enabled_signal.signal(enabled);
         self.save_persistent_configuration().await;
     }
 
@@ -2818,7 +2866,6 @@ impl<
     ) {
         log_info!("Setting heating element contention strategy: {:?}", strategy);
         self.configuration.persistent.heating_element_contention_strategy = strategy;
-        self.contention_strategy_signal.signal(strategy);
         self.save_persistent_configuration().await;
     }
 

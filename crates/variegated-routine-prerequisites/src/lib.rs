@@ -54,6 +54,7 @@
 #[cfg(test)]
 extern crate alloc;
 
+use variegated_controller_types::{Routine, RoutineExitCondition, StateCondition};
 use variegated_controller_types::{
     MachineDefinition, PeripheralStatus, RoutinePrerequisite, SensorCapability,
 };
@@ -145,6 +146,24 @@ pub fn prerequisites_satisfied(
     unmet_prerequisites(prerequisites, definition, peripherals)
         .next()
         .is_none()
+}
+
+/// Whether some step of this shot waits for a weight.
+pub fn ends_on_weight(routine: &Routine) -> bool {
+    conditions(routine).any(|condition| matches!(condition, StateCondition::OutputWeightAbove(_, _)))
+}
+
+/// Whether the shot brings its own ml for when there is no scale.
+pub fn has_volume_backup(routine: &Routine) -> bool {
+    conditions(routine)
+        .any(|condition| matches!(condition, StateCondition::InputVolumeAboveWithoutScale(_, _)))
+}
+
+fn conditions(routine: &Routine) -> impl Iterator<Item = &StateCondition> {
+    routine.steps.iter().flat_map(|step| &step.exits).filter_map(|exit| match &exit.condition {
+        RoutineExitCondition::StateConditionMet(condition) => Some(condition),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

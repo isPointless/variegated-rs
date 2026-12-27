@@ -633,6 +633,11 @@ impl ScheduleAction {
         match self {
             ScheduleAction::RunRoutine(idx, params) => MachineCommand::RunRoutine(*idx, params.clone()),
             ScheduleAction::CancelRoutine => MachineCommand::CancelRoutine,
+            // Not the plain mode command: a schedule must not end a shot somebody is pulling.
+            // Standby is no longer offered and was the same as off, so old schedules with it are too.
+            ScheduleAction::SetMachineMode(MachineMode::Off | MachineMode::PowerSaveStandby) => {
+                MachineCommand::Operate(crate::operation::Operation::ScheduledOff)
+            }
             ScheduleAction::SetMachineMode(mode) => MachineCommand::SetMachineMode(*mode),
             ScheduleAction::SetBoilerControlTarget(idx, mode, values) => MachineCommand::SetBoilerControlTarget(*idx, *mode, *values),
             ScheduleAction::SetBoilerControlTargetValues(idx, values) => MachineCommand::SetBoilerControlTargetValues(*idx, *values),

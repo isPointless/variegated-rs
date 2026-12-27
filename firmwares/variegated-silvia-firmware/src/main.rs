@@ -1328,7 +1328,7 @@ async fn main_task(spawner: Spawner) -> ! {
         repository
             .add_internal_routine(
                 variegated_controller_types::RoutineIndex::Internal(2),
-                create_blind_basket_hydraulic_calibration_routine(SingleGroup.as_index()),
+                create_blind_basket_hydraulic_calibration_routine(SingleGroup.as_index(), 60.0),
             )
             .await
             .unwrap();

@@ -32,6 +32,7 @@ variegated-checkin = { version = "0.1.0", path = "../variegated-checkin" }
 defmt.workspace = true
 async-trait.workspace = true
 variegated-controller-types = { version = "0.1.0", path = "../variegated-controller-types" }
+variegated-control-algorithm = { version = "0.1.0", path = "../variegated-control-algorithm" }
 movavg.workspace = true
 log.workspace = true
 # Supplies the `log_*!` macros, which dual-emit to `defmt` (probe) and the `log`

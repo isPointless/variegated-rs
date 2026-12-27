@@ -98,6 +98,9 @@ pub const fn notice_panel_line(refusal: RefusalReason) -> &'static str {
         // One line for brew, routine and tap alike. The operator knows which button they
         // pressed; what they need is why nothing happened.
         RefusalReason::TankEmpty => "TANK EMPTY",
+        RefusalReason::Busy => "MACHINE BUSY",
+        RefusalReason::NoScale => "NO SCALE FOR THIS SHOT",
+        RefusalReason::MadeOnWeb => "ONLY ON THE WEB PAGE",
     }
 }
 
@@ -109,13 +112,16 @@ pub const fn notice_panel_line(refusal: RefusalReason) -> &'static str {
 #[cfg(feature = "character-display")]
 pub const fn notice_lcd_rows(refusal: RefusalReason) -> (&'static str, &'static str) {
     match refusal {
-        RefusalReason::NoReading => ("  Dose refused  ", "    No scale    "),
-        RefusalReason::NothingOnScale => ("  Dose refused  ", "Nothing on scale"),
-        // "Water" rather than "Brew": one string covers a brew, a routine and a tap pull, and
+        RefusalReason::NoReading => ("DOSE REFUSED    ", "NO SCALE        "),
+        RefusalReason::NothingOnScale => ("DOSE REFUSED    ", "NOTHING ON SCALE"),
+        // "Water" rather than "brew": one string covers a brew, a routine and a tap pull, and
         // naming the wrong one of the three would be worse than naming none. Sixteen columns
         // each, hand-counted like their neighbours -- the padding is the contract, because
         // `pad_or_truncate_to_16` cuts from the right and would eat the row rather than fail.
-        RefusalReason::TankEmpty => (" Water refused  ", "   Tank empty   "),
+        RefusalReason::TankEmpty => ("WATER REFUSED   ", "TANK EMPTY      "),
+        RefusalReason::Busy => ("NOT NOW         ", "MACHINE BUSY    "),
+        RefusalReason::NoScale => ("SHOT REFUSED    ", "NO SCALE        "),
+        RefusalReason::MadeOnWeb => ("SHOT MADE ON WEB", "EDIT IT THERE   "),
     }
 }
 

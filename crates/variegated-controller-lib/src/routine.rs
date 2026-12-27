@@ -242,12 +242,6 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             .reduce(f32::max)
     }
 
-    /// Whether the shot brings its own ml for when there is no scale.
-    pub(crate) fn has_volume_backup(&self) -> bool {
-        self.conditions()
-            .any(|condition| matches!(condition, StateCondition::InputVolumeAboveWithoutScale(_, _)))
-    }
-
     fn conditions(&self) -> impl Iterator<Item = &StateCondition> {
         self.routine.steps.iter().flat_map(|step| &step.exits).filter_map(|exit| {
             match &exit.condition {
@@ -1877,12 +1871,16 @@ pub fn create_open_group_hydraulic_calibration_routine(group: GroupIndex) -> Rou
 /// The first step is longer because it also fills the group: about 22 mL on the Silvia, some
 /// seven seconds at 20%. The top step stops at 60%, which the Silvia's brew-shot fit puts near
 /// 10 bar; past the OPV a step reads the valve and not the pump.
-pub fn create_blind_basket_hydraulic_calibration_routine(group: GroupIndex) -> Routine {
-    stepped_hydraulic_calibration_routine(
-        group,
-        "Hydraulic cal: blind",
-        &[(20.0, 15.0), (30.0, 10.0), (40.0, 10.0), (50.0, 10.0), (60.0, 10.0)],
-    )
+///
+/// `highest_duty` leaves out the steps above it. A stronger pump gets to the same pressure at a
+/// lower duty: the GS3's would pass 11.5 bar, where the machine stops it, well before 60%.
+pub fn create_blind_basket_hydraulic_calibration_routine(
+    group: GroupIndex,
+    highest_duty: f32,
+) -> Routine {
+    let steps = [(20.0, 15.0), (30.0, 10.0), (40.0, 10.0), (50.0, 10.0), (60.0, 10.0)];
+    let fitting = steps.iter().take_while(|(duty, _)| *duty <= highest_duty).count().max(1);
+    stepped_hydraulic_calibration_routine(group, "Hydraulic cal: blind", &steps[..fitting])
 }
 
 /// Hold each `(duty percent, seconds)` in turn, brewing throughout.
@@ -2273,7 +2271,7 @@ mod shot_plan_engine_tests {
     #[test]
     fn a_learned_volume_stands_in_for_the_weight() {
         let mut context = running(&weight_shot(None));
-        assert!(!context.has_volume_backup());
+        assert!(!crate::routine_prerequisites::has_volume_backup(&context.routine));
         context.without_scale = true;
         context.step(&status(200.0, None), None);
         assert!(!context.finished_executing, "nothing learned yet, so it carries on");

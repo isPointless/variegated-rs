@@ -11,11 +11,17 @@
 //! | [`startup`] | what is asked after a power cut |
 //! | [`procedure`] | emptying, backflush and first start, step by step |
 //! | [`auto_scale`] | which scale to connect to when none was saved |
+//! | [`clock`] | the time set by hand, and the next planned start |
+//! | [`volume`] | how much water went in, finer than the flow meter counts |
+//! | [`operator`] | all of it together, once per pass |
 
 pub mod auto_scale;
+pub mod clock;
 pub mod heating;
+pub mod operator;
 pub mod procedure;
 pub mod startup;
+pub mod volume;
 pub mod water;
 
 /// No shot runs longer than this, whatever started it.

@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use core::sync::atomic::{AtomicBool, Ordering};
 use variegated_log::log_info;
 use embassy_sync::blocking_mutex::raw::RawMutex;
 use embassy_sync::signal::Signal;
@@ -7,6 +8,48 @@ use embedded_hal::digital::OutputPin;
 use variegated_controller_types::HeatingElementContentionStrategy;
 use variegated_instrumentation::async_task_loop;
 use crate::{DutyCycleType, HeatingElement, WithTask};
+
+/// One heater's output, as the rest of the machine sees it.
+///
+/// A duty cycle only takes effect when the next cycle starts, seconds later. That is fine for
+/// holding a temperature and not for switching off, so permission travels separately: taking it
+/// away switches the heater off at once.
+pub struct HeaterLine {
+    allowed: AtomicBool,
+    on: AtomicBool,
+}
+
+impl HeaterLine {
+    /// Not allowed until somebody says so.
+    pub const fn new() -> Self {
+        Self { allowed: AtomicBool::new(false), on: AtomicBool::new(false) }
+    }
+
+    pub fn allow(&self, allowed: bool) {
+        self.allowed.store(allowed, Ordering::Relaxed);
+    }
+
+    /// Whether the heater is powered at this moment, pulse by pulse.
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    /// Drive the pin, but never on without permission.
+    fn drive(&self, pin: &mut impl OutputPin, on: bool) {
+        let on = on && self.allowed.load(Ordering::Relaxed);
+        let _ = if on { pin.set_high() } else { pin.set_low() };
+        self.on.store(on, Ordering::Relaxed);
+    }
+}
+
+impl Default for HeaterLine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// How soon a heater follows a withdrawn permission.
+const PERMISSION_INTERVAL: Duration = Duration::from_millis(100);
 
 /// State for coordinating two heating elements
 struct CoordinatedState {
@@ -76,6 +119,8 @@ pub struct CoordinatedDualHeatingElementDevice<O1: OutputPin, O2: OutputPin, M: 
     steam_duty_signal: &'static Signal<M, DutyCycleType>,
     interlock_enabled_signal: &'static Signal<M, bool>,
     contention_strategy_signal: &'static Signal<M, HeatingElementContentionStrategy>,
+    brew_line: &'static HeaterLine,
+    steam_line: &'static HeaterLine,
     checkin: variegated_checkin::CheckinHandle,
 }
 
@@ -97,6 +142,8 @@ impl<O1: OutputPin, O2: OutputPin, M: RawMutex + 'static> CoordinatedDualHeating
         steam_duty_signal: &'static Signal<M, DutyCycleType>,
         interlock_enabled_signal: &'static Signal<M, bool>,
         contention_strategy_signal: &'static Signal<M, HeatingElementContentionStrategy>,
+        brew_line: &'static HeaterLine,
+        steam_line: &'static HeaterLine,
     ) -> Self {
         CoordinatedDualHeatingElementDevice {
             brew_output,
@@ -106,6 +153,8 @@ impl<O1: OutputPin, O2: OutputPin, M: RawMutex + 'static> CoordinatedDualHeating
             steam_duty_signal,
             interlock_enabled_signal,
             contention_strategy_signal,
+            brew_line,
+            steam_line,
             checkin: variegated_checkin::CheckinHandle::none(),
         }
     }
@@ -120,23 +169,30 @@ impl<O1: OutputPin, O2: OutputPin, M: RawMutex + 'static> CoordinatedDualHeating
         self
     }
 
-    /// Sleep for `duration`, checking in at least every [`CHECKIN_INTERVAL`].
+    /// Hold both heaters for `duration`, checking in at least every [`CHECKIN_INTERVAL`] and
+    /// following a withdrawn permission within [`PERMISSION_INTERVAL`].
     ///
     /// **Against an absolute deadline, not by repeatedly subtracting from a remainder.** The
-    /// point of chunking is to report often; the point of the deadline is that chunking must
+    /// point of chunking is to look often; the point of the deadline is that chunking must
     /// not change the timing it is chunking. Each pass recomputes the remaining time from
     /// `deadline`, so the wakeups add no cumulative error -- this is a heating element's
     /// on-phase, and drift here is a duty cycle that is not the one the controller asked for.
-    async fn sleep_reporting(&self, duration: Duration) {
+    async fn hold(&mut self, brew: bool, steam: bool, duration: Duration) {
         let deadline = embassy_time::Instant::now() + duration;
         loop {
             self.checkin.good();
+            self.drive(brew, steam);
             let now = embassy_time::Instant::now();
             if now >= deadline {
                 return;
             }
-            Timer::after((deadline - now).min(CHECKIN_INTERVAL)).await;
+            Timer::after((deadline - now).min(PERMISSION_INTERVAL.min(CHECKIN_INTERVAL))).await;
         }
+    }
+
+    fn drive(&mut self, brew: bool, steam: bool) {
+        self.brew_line.drive(&mut self.brew_output, brew);
+        self.steam_line.drive(&mut self.steam_output, steam);
     }
 
     /// Calculate the heating schedule for coordinated (interlock enabled) operation
@@ -218,54 +274,31 @@ impl<O1: OutputPin, O2: OutputPin, M: RawMutex + 'static> CoordinatedDualHeating
     /// Execute the heating schedule by controlling the GPIO pins
     async fn execute_coordinated_schedule(&mut self, schedule: &HeatingSchedule) {
         // Sequential execution - no overlap
-        // `sleep_reporting`, not `Timer::after`: each of these is a single sleep of up to a
-        // whole cycle with an element energised, and it is exactly the window in which a
-        // stall matters most. Same duration, same edges, just awake often enough to say so.
         if schedule.brew_duration > Duration::from_millis(1) {
-            self.brew_output.set_high().ok();
-            self.steam_output.set_low().ok();
-            self.sleep_reporting(schedule.brew_duration).await;
+            self.hold(true, false, schedule.brew_duration).await;
         }
 
         if schedule.steam_duration > Duration::from_millis(1) {
-            self.brew_output.set_low().ok();
-            self.steam_output.set_high().ok();
-            self.sleep_reporting(schedule.steam_duration).await;
+            self.hold(false, true, schedule.steam_duration).await;
         }
 
         if schedule.idle_duration > Duration::from_millis(1) {
-            self.brew_output.set_low().ok();
-            self.steam_output.set_low().ok();
-            self.sleep_reporting(schedule.idle_duration).await;
+            self.hold(false, false, schedule.idle_duration).await;
         }
 
         // Ensure both are off at end of cycle
-        self.brew_output.set_low().ok();
-        self.steam_output.set_low().ok();
+        self.drive(false, false);
     }
 
     /// Execute independent heating schedule where elements can overlap
     async fn execute_independent_schedule(&mut self, schedule: &HeatingSchedule) {
-        let brew_duration = schedule.brew_duration;
-        let steam_duration = schedule.steam_duration;
-
-        // Turn on elements that need to be on
-        if brew_duration > Duration::from_millis(1) {
-            self.brew_output.set_high().ok();
-        } else {
-            self.brew_output.set_low().ok();
-        }
-
-        if steam_duration > Duration::from_millis(1) {
-            self.steam_output.set_high().ok();
-        } else {
-            self.steam_output.set_low().ok();
-        }
+        let brew_wanted = schedule.brew_duration > Duration::from_millis(1);
+        let steam_wanted = schedule.steam_duration > Duration::from_millis(1);
 
         // Track when each element should turn off
         let cycle_start = embassy_time::Instant::now();
-        let brew_off_time = cycle_start + brew_duration;
-        let steam_off_time = cycle_start + steam_duration;
+        let brew_off_time = cycle_start + schedule.brew_duration;
+        let steam_off_time = cycle_start + schedule.steam_duration;
         let cycle_end = cycle_start + self.cycle_duration;
 
         // Main timing loop - turn off elements as their time expires
@@ -274,16 +307,7 @@ impl<O1: OutputPin, O2: OutputPin, M: RawMutex + 'static> CoordinatedDualHeating
             self.checkin.good();
 
             let now = embassy_time::Instant::now();
-
-            // Check if brew should turn off
-            if now >= brew_off_time {
-                self.brew_output.set_low().ok();
-            }
-
-            // Check if steam should turn off
-            if now >= steam_off_time {
-                self.steam_output.set_low().ok();
-            }
+            self.drive(brew_wanted && now < brew_off_time, steam_wanted && now < steam_off_time);
 
             // Check if cycle is complete
             if now >= cycle_end {
@@ -294,9 +318,11 @@ impl<O1: OutputPin, O2: OutputPin, M: RawMutex + 'static> CoordinatedDualHeating
             Timer::after(Duration::from_millis(10)).await;
         }
 
-        // Ensure both are off
-        self.brew_output.set_low().ok();
-        self.steam_output.set_low().ok();
+        // A heater at full power runs through into the next cycle.
+        self.drive(
+            brew_wanted && schedule.brew_duration >= self.cycle_duration,
+            steam_wanted && schedule.steam_duration >= self.cycle_duration,
+        );
     }
 }
 

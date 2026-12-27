@@ -45,7 +45,7 @@ use embassy_rp::pio::Pio;
 use embassy_sync::pubsub::{PubSubChannel, Subscriber};
 use futures::future::join_all;
 
-use variegated_controller_types::{Configuration, DutyCycleType, FlowRateType, InputCommand, InputVolumeType, MachineCommand, MachineDefinition, PressureType, RPMType, RoutineIndex, Status, StorageCommand, TemperatureType, WaterLevelType, BoilerDefinition, GroupDefinition, BoilerType, SensorCapability, ActuatorCapability, ControlModeCapability, PeripheralDefinition, PeripheralType, WaterTapDefinition, TankDefinition, WeightType, ShotLog, ShotLogDayFilter, ShotLogEvent, ShotLogListEntry, ShotLogListRequest};
+use variegated_controller_types::{Configuration, OperatorRecord, DutyCycleType, FlowRateType, InputCommand, InputVolumeType, MachineCommand, MachineDefinition, PressureType, RPMType, RoutineIndex, Status, StorageCommand, TemperatureType, WaterLevelType, BoilerDefinition, GroupDefinition, BoilerType, SensorCapability, ActuatorCapability, ControlModeCapability, PeripheralDefinition, PeripheralType, WaterTapDefinition, TankDefinition, WeightType, ShotLog, ShotLogDayFilter, ShotLogEvent, ShotLogListEntry, ShotLogListRequest};
 // Only the PWM steam valve build declares a steam wand or drives a solenoid through one.
 // These stay on their own `use` lines rather than joining the lists above precisely so the
 // cfg can be attached -- a name folded into an ungated list becomes an unused import in a
@@ -61,7 +61,7 @@ use variegated_controller_types::timezone::TimezoneSetting;
 use variegated_controller_types::wifi::StoredWifiCredentials;
 use variegated_fdc1004::{OutputRate, SuccessfulMeasurement, FDC1004};
 use variegated_hal::gpio::gpio_binary_solenoid_valve::GpioBinarySolenoidValve;
-use variegated_hal::gpio::coordinated_dual_heating_element::{CoordinatedDualHeatingElementControl, CoordinatedDualHeatingElementDevice};
+use variegated_hal::gpio::coordinated_dual_heating_element::{CoordinatedDualHeatingElementControl, CoordinatedDualHeatingElementDevice, HeaterLine};
 use variegated_mcp230xx::Mcp230xxConfig;
 // The carrier's two expanders, buttons and LCD, neither of which the EyeSPI HMI build touches.
 #[cfg(not(feature = "eyespi-hmi"))]
@@ -117,7 +117,7 @@ use hmi_leds::hmi_led_task;
 use backlight_controller::{backlight_task, BacklightPeripherals};
 use ads_measurement_coordinator::Ads124S08MeasurementCoordinator;
 use variegated_hal::SyncSendRawMutex;
-use variegated_controller_lib::dual_boiler_single_group::{DualBoilerSingleGroupController, DualBoilerSingleGroupPersistentConfiguration};
+use variegated_controller_lib::dual_boiler_single_group::{DualBoilerSingleGroupController, DualBoilerSingleGroupPersistentConfiguration, OperatorWiring};
 use variegated_controller_lib::routine::{
     create_backflush_routine, create_blind_basket_hydraulic_calibration_routine,
     create_open_group_hydraulic_calibration_routine, RoutineRepository,
@@ -215,7 +215,6 @@ pub const BELKA_PERIPHERAL_ID: u16 = 0xB1CA;
 /// compiler cannot check it; a mismatch is silent, and shows up as weights that
 /// arrive over the UART and are dropped by the dispatcher for want of a matching id.
 /// `BELKA_PERIPHERAL_ID` above is duplicated the same way, for the same reason.
-#[cfg(feature = "bluetooth-group-1-scale")]
 pub const BLUETOOTH_GROUP_1_SCALE_PERIPHERAL_ID: u16 = 0xB5C0;
 
 /// A Bluetooth input device -- a dial or keypad that drives this machine's UI.
@@ -602,6 +601,9 @@ type PanelOriginStoreType = SequentialStorageSettingsStorage<'static, SyncSendRa
 /// Here rather than in `machine_stores` for [`PanelOriginStoreType`]'s reason: the ranking
 /// these switches gate belongs to this panel, and the Silvia's OLED has no analogue of it.
 type PanelDataPointsStoreType = SequentialStorageSettingsStorage<'static, SyncSendRawMutex, SettingsFlashType, PanelDataPoints>;
+
+/// The on-machine controls' record, under a key of its own as well.
+type OperatorStoreType = SequentialStorageSettingsStorage<'static, SyncSendRawMutex, SettingsFlashType, OperatorRecord>;
 
 type RoutineRepositoryMutex = Mutex<SyncSendRawMutex, RoutineRepositoryType>;
 type ScheduleStoreMutex = Mutex<SyncSendRawMutex, ScheduleStoreType>;
@@ -1440,6 +1442,17 @@ static MENU_CONFIG_WATCH: Watch<
 /// task cannot do this work itself -- the credentials are the controller's, and clearing them
 /// has to publish the cleared value down the link as well as write it to flash.
 static CLEAR_WIFI_CREDENTIALS_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// The on-machine controls' record, on its way to flash. The control loop leaves it here and
+/// goes on; [`operator_storage_task`] does the writing.
+static OPERATOR_RECORD_TO_SAVE: Signal<CriticalSectionRawMutex, OperatorRecord> = Signal::new();
+/// Raised by "Reset to defaults".
+static RESET_TO_DEFAULTS_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The two heater outputs: permission in, actual state out.
+static BREW_HEATER_LINE: HeaterLine = HeaterLine::new();
+static STEAM_HEATER_LINE: HeaterLine = HeaterLine::new();
+/// When the group scale last sent a weight.
+static LAST_GROUP_WEIGHT_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static STORAGE_COMMAND_CHANNEL: StaticCell<StorageCommandChannel> = StaticCell::new();
 
 static SETTINGS_FLASH_MUTEX: StaticCell<SettingsFlashMutex> = StaticCell::new();
@@ -2052,6 +2065,39 @@ async fn shot_log_storage_task(
     }
 }
 
+/// Writes the on-machine controls' record to flash, and erases everything for "Reset to defaults".
+#[embassy_executor::task]
+async fn operator_storage_task(
+    mut store: OperatorStoreType,
+    flash: &'static Mutex<SyncSendRawMutex, SettingsFlashType>,
+) {
+    use embassy_futures::select::{select, Either};
+
+    loop {
+        match select(OPERATOR_RECORD_TO_SAVE.wait(), RESET_TO_DEFAULTS_REQUEST.wait()).await {
+            Either::First(record) => {
+                if let Err(e) = store.save_settings(&record).await {
+                    log_error!("Failed to store the operator record: {}", e);
+                }
+            }
+            Either::Second(()) => {
+                log_warn!("Erasing everything stored, then restarting");
+                // Held until the restart, so that nobody writes a setting back in between.
+                let _flash = variegated_controller_lib::settings::erase_everything(flash).await;
+                restart();
+            }
+        }
+    }
+}
+
+/// Restart the whole chip, by setting off the watchdog that is already running.
+fn restart() -> ! {
+    embassy_rp::pac::WATCHDOG.ctrl().modify(|ctrl| ctrl.set_trigger(true));
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 /// Background task for handling long-running storage operations
 /// This task processes optimize commands without blocking the main control loop
 #[embassy_executor::task]
@@ -2565,7 +2611,9 @@ async fn main_task(
         bluetooth_group_1_scale_update_channel.receiver(),
         Some(output_weight_sig.sender()),
         Some(output_flow_sig.sender()),
-    ).with_connected_signal(bluetooth_group_1_scale_connected_sig);
+    )
+    .with_connected_signal(bluetooth_group_1_scale_connected_sig)
+    .with_last_weight(&LAST_GROUP_WEIGHT_MS);
 
     #[cfg(feature = "bluetooth-group-1-scale")]
     log_info!("Bluetooth group 1 scale initialized - waiting for comms processor");
@@ -2779,6 +2827,17 @@ async fn main_task(
         ),
     ));
 
+    // Loaded before the controller exists rather than by it: whether the machine may heat at all
+    // depends on what is in here. An unreadable record gives the defaults, which ask whether the
+    // machine is filled before anything heats.
+    let mut operator_store = OperatorStoreType::new_with_key(
+        flash,
+        variegated_controller_lib::settings::SETTINGS_RANGE,
+        variegated_controller_lib::settings::key::OPERATOR,
+    );
+    let operator_record = operator_store.load_settings().await.unwrap_or_default();
+    spawner.spawn(unwrap!(operator_storage_task(operator_store, flash)));
+
     // Load initial configuration
     let _configuration = settings_storage_ref.lock().await.load_settings().await.unwrap_or_default();
 
@@ -2797,7 +2856,7 @@ async fn main_task(
     ).await.unwrap();
     routine_repository.add_internal_routine(
         RoutineIndex::Internal(2),
-        create_blind_basket_hydraulic_calibration_routine(SingleGroup.as_index())
+        create_blind_basket_hydraulic_calibration_routine(SingleGroup.as_index(), 40.0)
     ).await.unwrap();
 
     let routine_repository_ref = ROUTINE_REPOSITORY.init(Mutex::new(routine_repository));
@@ -3003,6 +3062,8 @@ async fn main_task(
         steam_duty_signal,
         interlock_enabled_signal,
         contention_strategy_signal,
+        &BREW_HEATER_LINE,
+        &STEAM_HEATER_LINE,
     )
     .with_checkin(MONITOR.claim(CheckinId::CoordinatedHeatingElement));
 
@@ -3520,6 +3581,17 @@ async fn main_task(
         Some(Box::new(service_mechanism)),
         Some(SERVICE_ACTION_WATCH.sender()),
         &CLEAR_WIFI_CREDENTIALS_REQUEST,
+        OperatorWiring {
+            record: operator_record,
+            save: &OPERATOR_RECORD_TO_SAVE,
+            reset: &RESET_TO_DEFAULTS_REQUEST,
+            brew_heater: &BREW_HEATER_LINE,
+            steam_heater: &STEAM_HEATER_LINE,
+            scale: BLUETOOTH_GROUP_1_SCALE_PERIPHERAL_ID,
+            last_weight: &LAST_GROUP_WEIGHT_MS,
+            // The FG pump on this machine reports its speed.
+            pump_tacho: true,
+        },
     )
     .with_checkin(MONITOR.claim(CheckinId::Controller));
 

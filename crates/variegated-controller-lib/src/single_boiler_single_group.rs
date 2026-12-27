@@ -1325,6 +1325,8 @@ impl<
             sd_card_present: self
                 .sd_card_present
                 .map(|flag| flag.load(core::sync::atomic::Ordering::Relaxed)),
+            // No on-machine controls here.
+            operation: Default::default(),
         };
 
         self.status_channel_sender.publish_immediate(status.clone());

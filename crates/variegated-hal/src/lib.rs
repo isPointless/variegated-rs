@@ -786,6 +786,55 @@ pub trait ServiceMechanism {
 
     /// Whether this machine has the actuators `operation` needs.
     fn supports(&self, operation: ServiceAction) -> bool;
+
+    /// Tell the mechanism what the sensors say and what the operator allows, once per control
+    /// pass. A mechanism with a pump guard acts on it; one without reports the default.
+    ///
+    /// No default body: `async_trait` would ask every implementation to be `Send` for it.
+    async fn supervise(&mut self, supervision: Supervision) -> SupervisionReport;
+}
+
+/// What a mechanism needs to know to guard its pump. See
+/// [`variegated_control_algorithm::pump_guard`].
+///
+/// The default is a machine that is off with the guard on: the state in which nothing runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Supervision {
+    pub machine_on: bool,
+    pub boiler_guard: bool,
+    /// Whether this machine has a pump tacho. The guard cannot work without one.
+    pub has_tacho: bool,
+    pub rpm: Option<variegated_controller_types::RPMType>,
+    /// Coffee boiler pressure.
+    pub pressure: Option<variegated_controller_types::PressureType>,
+    /// Let the steam boiler fill next to running hot water.
+    pub fill_while_dispensing: bool,
+    /// What a running procedure wants. It has the machine to itself, also while off.
+    pub procedure: Option<variegated_control_algorithm::pump_guard::Outputs>,
+}
+
+impl Default for Supervision {
+    fn default() -> Self {
+        Self {
+            machine_on: false,
+            boiler_guard: true,
+            has_tacho: true,
+            rpm: None,
+            pressure: None,
+            fill_while_dispensing: false,
+            procedure: None,
+        }
+    }
+}
+
+/// What came of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SupervisionReport {
+    pub fault: Option<variegated_control_algorithm::pump_guard::Fault>,
+    /// Whether the group is really open, which with the guard on comes later than the request.
+    pub group_open: bool,
+    /// What is switched on right now.
+    pub outputs: variegated_control_algorithm::pump_guard::Outputs,
 }
 
 pub trait ValveMechanism {

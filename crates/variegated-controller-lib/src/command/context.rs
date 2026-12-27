@@ -637,7 +637,13 @@ pub trait MachineCommandContext<'a>: 'a + crate::command::pump::PumpLoopContext 
                 tank_empty,
                 false,
             ),
+            boiler_guard: self.boiler_guard(),
         }
+    }
+
+    /// Whether this machine only opens its group with the pump turning.
+    fn boiler_guard(&self) -> bool {
+        false
     }
 
     /// `SetServiceAction`.
@@ -741,9 +747,13 @@ pub trait MachineCommandContext<'a>: 'a + crate::command::pump::PumpLoopContext 
     ///
     /// Provided, and refusing, so that a machine without those controls needs no code for them.
     async fn operate(&mut self, operation: Operation) {
-        // Not a request: every panel reports its presses, and most machines have no use for it.
-        if operation != Operation::ButtonPressed {
-            super::refuse("Operate", "this machine has no on-machine controls");
+        match operation {
+            // Not a request: every panel reports its presses, and most machines have no use for it.
+            Operation::ButtonPressed => {}
+            // Schedules send this on every machine. One that keeps no track of use switches off
+            // right away, as it always did.
+            Operation::ScheduledOff => self.set_machine_mode(MachineMode::Off).await,
+            _ => super::refuse("Operate", "this machine has no on-machine controls"),
         }
     }
 
@@ -911,7 +921,8 @@ pub trait MachineCommandContext<'a>: 'a + crate::command::pump::PumpLoopContext 
                 let busy = self.is_busy();
                 let sender = self.bluetooth_scan_sender();
                 let (_, status, deadline) = self.bluetooth();
-                bluetooth::start_scan(status, deadline, sender, busy);
+                bluetooth::start_scan(
+                    status, deadline, sender, busy, crate::BLUETOOTH_SCAN_DURATION_MS);
             }
             MachineCommand::UpdateBluetoothScan(update) => {
                 let (_, status, deadline) = self.bluetooth();

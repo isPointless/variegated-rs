@@ -69,6 +69,10 @@ pub mod key {
     /// somewhere to put this the two ends disagree about a key after every reset -- which
     /// fails the reconnection rather than falling back to pairing.
     pub const BLUETOOTH_BONDS: u8 = 7;
+    /// The on-machine controls: their settings and what the machine remembers about itself
+    /// (`variegated_controller_types::OperatorRecord`). A key of its own for the reason
+    /// [`TIMEZONE`] gives.
+    pub const OPERATOR: u8 = 8;
 }
 
 /// The flash range every settings store lives in.
@@ -181,6 +185,28 @@ where
 
 // See `RoutineRepository` in `routine.rs`: one executor, one core, so the `Send` bound the
 // lint wants to make available would never be asked for.
+/// Erase every range this module knows of: settings, routines and schedules.
+///
+/// Returns the flash still locked. What is in RAM is now all there is, so the caller restarts,
+/// and nobody may write a piece of it back before that.
+pub async fn erase_everything<M: RawMutex, T: MultiwriteNorFlash>(
+    flash: &Mutex<M, T>,
+) -> embassy_sync::mutex::MutexGuard<'_, M, T> {
+    let mut guard = flash.lock().await;
+    let size = T::ERASE_SIZE as u32;
+    for range in [SETTINGS_RANGE, ROUTINES_RANGE, SCHEDULES_RANGE] {
+        // In small pieces, because the control loop has to keep running: it feeds the watchdog,
+        // and a restart halfway would leave half the settings.
+        for start in range.step_by(size as usize) {
+            if guard.erase(start, start + size).await.is_err() {
+                variegated_log::log_warn!("Could not erase flash at {}", start);
+            }
+            embassy_time::Timer::after_millis(1).await;
+        }
+    }
+    guard
+}
+
 #[allow(async_fn_in_trait)]
 pub trait SettingsStorage<SettingsT: Default> {
     async fn load_settings(&mut self) -> Result<SettingsT, &'static str>;
