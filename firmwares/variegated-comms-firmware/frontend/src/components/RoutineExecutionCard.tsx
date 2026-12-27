@@ -210,6 +210,13 @@ const RoutineExecutionCardComponent = ({ execution: executionProp, routines, sta
           currentVal = (groupStatus?.current_brew?.brew_input_volume ?? 0).toFixed(1);
           targetVal = value.toFixed(1);
           unit = 'mL';
+        } else if (stateCondition.type === 'InputVolumeAboveInStep') {
+          const targetValue = stateCondition.value[1];
+          label = exit.description || 'Input Volume in this step';
+          // The machine reports the total of the shot, not what it was when this step began.
+          currentVal = '–';
+          targetVal = (targetValue.type === 'Static' ? targetValue.value : 0).toFixed(1);
+          unit = 'mL';
         } else if (stateCondition.type === 'BoilerTemperatureAbove' || stateCondition.type === 'BoilerTemperatureBelow') {
           const [boilerIdx, targetValue] = stateCondition.value;
           const value = targetValue.type === 'Static' ? targetValue.value : 0;

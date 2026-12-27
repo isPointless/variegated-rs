@@ -15,7 +15,7 @@ export interface RoutineCommandFields {
   /** The last three belong to the ramp over water only. */
   mode: GroupBrewControlMode;
   start: ParameterValue;
-  untilMl: ParameterValue;
+  overMl: ParameterValue;
 }
 
 /** Whether `v` is a tagged variant with one of the given tags. */
@@ -58,15 +58,15 @@ export function fieldsOf(command: RoutineCommand | null): RoutineCommandFields {
     origin: { type: 'CurrentTarget' } as TransitionOrigin,
     mode: { type: 'Pressure' } as GroupBrewControlMode,
     start: { type: 'Static', value: 0 } as ParameterValue,
-    untilMl: { type: 'Static', value: 0 } as ParameterValue,
+    overMl: { type: 'Static', value: 0 } as ParameterValue,
   };
 
   if (!command || !('value' in command)) return defaults;
 
   // The one command with another shape: it names what it moves before the values.
   if (command.type === 'RampGroupTargetOverVolume') {
-    const [index, mode, start, end, untilMl] = command.value;
-    return { ...defaults, index, mode, start, value: end, untilMl };
+    const [index, mode, start, end, overMl] = command.value;
+    return { ...defaults, index, mode, start, value: end, overMl };
   }
 
   const payload = (command as { value: unknown }).value;
@@ -90,7 +90,7 @@ export function fieldsOf(command: RoutineCommand | null): RoutineCommandFields {
 
 /** The command those fields describe. The reverse of {@link fieldsOf}. */
 export function commandFrom(type: RoutineCommand['type'], fields: RoutineCommandFields): RoutineCommand {
-  const { index, value, transitionTime, origin, mode, start, untilMl } = fields;
+  const { index, value, transitionTime, origin, mode, start, overMl } = fields;
   switch (type) {
     case 'StartBrewing':
       return { type: 'StartBrewing', value: index };
@@ -149,6 +149,6 @@ export function commandFrom(type: RoutineCommand['type'], fields: RoutineCommand
     case 'ClearGroupLimit':
       return { type: 'ClearGroupLimit', value: index };
     case 'RampGroupTargetOverVolume':
-      return { type: 'RampGroupTargetOverVolume', value: [index, mode, start, value, untilMl] };
+      return { type: 'RampGroupTargetOverVolume', value: [index, mode, start, value, overMl] };
   }
 }

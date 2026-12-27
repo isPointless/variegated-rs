@@ -42,11 +42,11 @@ export function RoutineCommandBuilder({ command, onSave, onCancel, parameters, d
 
   const [mode, setMode] = useState<GroupBrewControlMode>(initial.mode);
   const [start, setStart] = useState<ParameterValue>(initial.start);
-  const [untilMl, setUntilMl] = useState<ParameterValue>(initial.untilMl);
+  const [overMl, setOverMl] = useState<ParameterValue>(initial.overMl);
   const overWater = commandType === 'RampGroupTargetOverVolume';
 
   const handleSave = () => {
-    onSave(commandFrom(commandType, { index, value, transitionTime, origin, mode, start, untilMl }));
+    onSave(commandFrom(commandType, { index, value, transitionTime, origin, mode, start, overMl }));
   };
 
   const needsIndex = true; // All commands need an index
@@ -215,9 +215,9 @@ export function RoutineCommandBuilder({ command, onSave, onCancel, parameters, d
 
         {overWater && (
           <ParameterValueEditor
-            value={untilMl}
-            onChange={setUntilMl}
-            label="Reached at (water since the start of the shot)"
+            value={overMl}
+            onChange={setOverMl}
+            label="Over this much water (counted from this step)"
             unit={{ type: 'Milliliters' }}
             parameters={parameters}
             derivedParameters={derivedParameters}

@@ -12,6 +12,7 @@
 //!   it is in.
 //! - The ml and weight of a step count from the start of the shot. Reaching the value of a later
 //!   step ends every step before it, which is a jump over them.
+//! - The ml of a program are its own: they count from where it starts, and concern no other step.
 //! - The ml next to a weight stop only counts when the shot has no scale.
 #![no_std]
 
@@ -41,7 +42,7 @@ pub const MAX_STEPS: usize = 8;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Until {
     pub seconds: Option<u16>,
-    /// Since the start of the shot, also for a step.
+    /// Since the start of the shot, also for a step. Only a program counts from its own start.
     pub millilitres: Option<u16>,
     /// Since the start of the shot, also for a step.
     pub grams: Option<u16>,
@@ -110,6 +111,12 @@ pub struct PlanStep {
 }
 
 impl PlanStep {
+    /// The ml of this step as counted from the start of the shot. A program has none: it counts
+    /// its own.
+    fn total_millilitres(&self) -> Option<u16> {
+        if self.end.is_some() { None } else { self.until.millilitres }
+    }
+
     /// A program that has no time ramps over its ml instead.
     const fn ramps_over_volume(&self) -> bool {
         self.end.is_some() && self.until.seconds.is_none()
@@ -143,22 +150,26 @@ impl ShotPlan {
 
     /// The step whose ml (or weight) ends step `index`: its own, or that of the first later step
     /// that has one.
-    fn inherited(&self, index: usize, amount: impl Fn(&Until) -> Option<u16>) -> Option<(usize, u16)> {
+    fn inherited(&self, index: usize, amount: impl Fn(&PlanStep) -> Option<u16>) -> Option<(usize, u16)> {
         self.steps
             .iter()
             .enumerate()
             .skip(index)
-            .find_map(|(at, step)| amount(&step.until).map(|value| (at, value)))
+            .find_map(|(at, step)| amount(step).map(|value| (at, value)))
     }
 
     /// The ml that ends step `index`, and whether that value belongs to a later step.
     pub fn millilitres_of(&self, index: usize) -> Option<(u16, bool)> {
-        self.inherited(index, |until| until.millilitres).map(|(at, value)| (value, at != index))
+        let step = self.steps.get(index)?;
+        if step.end.is_some() && let Some(own) = step.until.millilitres {
+            return Some((own, false));
+        }
+        self.inherited(index, PlanStep::total_millilitres).map(|(at, value)| (value, at != index))
     }
 
     /// The weight that ends step `index`, and whether that value belongs to a later step.
     pub fn grams_of(&self, index: usize) -> Option<(u16, bool)> {
-        self.inherited(index, |until| until.grams).map(|(at, value)| (value, at != index))
+        self.inherited(index, |step| step.until.grams).map(|(at, value)| (value, at != index))
     }
 
     /// Whether step `index` still misses an end.
@@ -235,20 +246,19 @@ impl ShotPlan {
                 RoutineStepExitType::JumpToStep(at as u32 + 1)
             }
         };
-        if let Some((at, grams)) = self.inherited(index, |until| until.grams) {
+        if let Some((at, grams)) = self.inherited(index, |step| step.until.grams) {
             exit(weight_above(grams), after(at));
         }
-        if let Some((at, millilitres)) = self.inherited(index, |until| until.millilitres) {
+        if let Some((at, millilitres)) = self.inherited(index, PlanStep::total_millilitres) {
+            let total = StateCondition::InputVolumeAboveRelativeToStart(GROUP, number(millilitres));
+            exit(RoutineExitCondition::StateConditionMet(total), after(at));
+        }
+        if step.end.is_some() && let Some(millilitres) = step.until.millilitres {
             // A last program that ramps over its ml doesn't end there: it holds its end value
-            // until the shot stops. Reached before that program started, the shot goes to it.
-            let holds = at == last && self.steps[at].ramps_over_volume();
-            let condition = RoutineExitCondition::StateConditionMet(
-                StateCondition::InputVolumeAboveRelativeToStart(GROUP, number(millilitres)),
-            );
-            if !holds {
-                exit(condition, after(at));
-            } else if at != index {
-                exit(condition, RoutineStepExitType::JumpToStep(at as u32));
+            // until the shot stops.
+            if !(index == last && step.ramps_over_volume()) {
+                let own = StateCondition::InputVolumeAboveInStep(GROUP, number(millilitres));
+                exit(RoutineExitCondition::StateConditionMet(own), after(index));
             }
         }
         if let Some(seconds) = step.until.seconds {
@@ -292,6 +302,9 @@ impl ShotPlan {
                             step.until.millilitres = Some(value);
                         }
                     }
+                    RoutineExitCondition::StateConditionMet(
+                        StateCondition::InputVolumeAboveInStep(GROUP, value),
+                    ) if own_end => step.until.millilitres = Some(read_number(&value)?),
                     RoutineExitCondition::StateConditionMet(StateCondition::OutputWeightAbove(GROUP, value))
                         if own_end =>
                     {
@@ -426,13 +439,13 @@ fn target_command(step: &PlanStep) -> RoutineCommand {
         };
     };
     let Some(seconds) = step.until.seconds else {
-        let until = number(step.until.millilitres.unwrap_or(0));
+        let over = number(step.until.millilitres.unwrap_or(0));
         return RoutineCommand::RampGroupTargetOverVolume(
             GROUP,
             step.target.mode(),
             at(step.value),
             at(end),
-            until,
+            over,
         );
     };
     let origin = TransitionOrigin::Value(at(step.value));
@@ -496,13 +509,13 @@ fn read_commands(commands: &[RoutineCommand], first: bool) -> Option<PlanStep> {
         RoutineCommand::SetGroupFixedDutyCycleWithTransition(GROUP, end, seconds, origin) => {
             ramp(Target::Duty, end, seconds, origin)
         }
-        RoutineCommand::RampGroupTargetOverVolume(GROUP, mode, start, end, until) => {
+        RoutineCommand::RampGroupTargetOverVolume(GROUP, mode, start, end, over) => {
             let target = [Target::Pressure, Target::Flow, Target::Duty]
                 .into_iter()
                 .find(|target| target.mode() == *mode)?;
             let mut step = plain(target, start)?;
             step.end = Some(target.stored_value(fixed(end)?)?);
-            step.until.millilitres = Some(read_number(until)?);
+            step.until.millilitres = Some(read_number(over)?);
             Some(step)
         }
         _ => None,
@@ -661,6 +674,28 @@ mod tests {
             RoutineExitCondition::StateConditionMet(thirty),
             RoutineStepExitType::JumpToStep(2)
         )));
+    }
+
+    /// A program's ml say nothing about the total, so they can't end the step before it.
+    #[test]
+    fn the_ml_of_a_program_are_its_own() {
+        let first = PlanStep { until: until(Some(10), None, None), ..step(Target::Pressure, 30) };
+        let program =
+            PlanStep { end: Some(40), until: until(None, Some(40), None), ..step(Target::Pressure, 90) };
+        let last = PlanStep { until: until(None, Some(70), None), ..step(Target::Pressure, 40) };
+        let plan = plan(until(None, Some(80), None), &[first, program, last]);
+        assert_eq!(plan.millilitres_of(0), Some((70, true)));
+        assert_eq!(plan.millilitres_of(1), Some((40, false)));
+        round_trip(&plan);
+        let conditions: std::vec::Vec<_> =
+            plan.to_routine("x").steps[1].exits.iter().map(|exit| (exit.condition, exit.then)).collect();
+        let when = RoutineExitCondition::StateConditionMet;
+        let total = |ml| when(StateCondition::InputVolumeAboveRelativeToStart(0, number(ml)));
+        assert_eq!(conditions, [
+            (total(80), RoutineStepExitType::Finished),
+            (total(70), RoutineStepExitType::Finished),
+            (when(StateCondition::InputVolumeAboveInStep(0, number(40))), RoutineStepExitType::NextStep),
+        ]);
     }
 
     #[test]

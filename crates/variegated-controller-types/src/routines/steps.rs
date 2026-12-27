@@ -94,8 +94,7 @@ pub enum RoutineCommand {
     ClearGroupLimit(GroupIndex),
 
     /// Move a target in a straight line over water instead of over time: from the third value to
-    /// the fourth while the shot goes from where this step started to the fifth, in ml since the
-    /// start of the shot. Then it stays there.
+    /// the fourth over the fifth, in ml counted from where this step started. Then it stays there.
     ///
     /// The mode names what is held: `Pressure`, `GroupFlowRate` or `FixedDutyCycle`. Appended
     /// last, so that every stored routine still decodes.

@@ -384,4 +384,8 @@ pub enum StateCondition {
     /// Not `InputVolumeAboveRelativeToStart`: that one always counts, so next to a weight stop it
     /// would end the shot early whenever the volume came first.
     InputVolumeAboveWithoutScale(GroupIndex, ParameterValue),
+
+    /// Millilitres since this step began, whatever the shot had before it. The end of a ramp over
+    /// water, which counts its own.
+    InputVolumeAboveInStep(GroupIndex, ParameterValue),
 }

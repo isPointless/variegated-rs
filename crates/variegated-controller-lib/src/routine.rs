@@ -279,19 +279,24 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
         })
     }
 
+    /// What went in since the current step began.
+    fn step_volume(&self, status: &Status, group: GroupIndex) -> f32 {
+        shot_volume(status, group) - self.step_start_volume
+    }
+
     /// Where a ramp over ml is by now, as the command that sets it. `None` in a step without one.
     fn volume_ramp(&self, status: &Status) -> Option<MachineCommand> {
         let step = self.routine.steps.get(self.current_step?)?;
         step.entry_command.iter().find_map(|command| {
-            let RoutineCommand::RampGroupTargetOverVolume(group, mode, from, to, until) = command else {
+            let RoutineCommand::RampGroupTargetOverVolume(group, mode, from, to, over) = command else {
                 return None;
             };
             let (from, to) = (self.resolve_value(from), self.resolve_value(to));
-            let distance = self.resolve_value(until) - self.step_start_volume;
+            let distance = self.resolve_value(over);
             let progress = if distance > 0.0 {
-                ((shot_volume(status, *group) - self.step_start_volume) / distance).clamp(0.0, 1.0)
+                (self.step_volume(status, *group) / distance).clamp(0.0, 1.0)
             } else {
-                // The shot is already past the end of the ramp.
+                // Nothing to ramp over.
                 1.0
             };
             Some(set_group_target(*group, *mode, from + (to - from) * progress))
@@ -819,6 +824,9 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             StateCondition::WaterTapFlowRateBelow(_idx, _pv) => {
                 // WaterTapStatus doesn't currently track flow rate
                 false
+            }
+            StateCondition::InputVolumeAboveInStep(idx, pv) => {
+                self.step_volume(status, idx) > self.resolve_value(&pv)
             }
             StateCondition::InputVolumeAboveWithoutScale(idx, pv) => {
                 self.without_scale && shot_volume(status, idx) > self.resolve_value(&pv)
@@ -2304,6 +2312,28 @@ mod shot_plan_engine_tests {
         assert!(!context.finished_executing);
         context.step(&status(40.5, None), None);
         assert!(context.finished_executing);
+    }
+
+    /// The water of the steps before it has no part in a ramp.
+    #[test]
+    fn a_ramp_counts_its_own_water() {
+        let mut plan = ShotPlan::default_for(0);
+        plan.stop = Until::default();
+        plan.steps[0] = PlanStep { until: Until { seconds: Some(8), ..Until::default() }, ..step(30) };
+        let _ = plan.steps.push(PlanStep {
+            end: Some(40),
+            until: Until { millilitres: Some(40), ..Until::default() },
+            ..step(90)
+        });
+        let _ = plan.steps.push(step(20));
+        let mut context = running(&plan);
+        // The first step took 15 ml, so halfway is at 35 and the end at 55.
+        context.transition_to(1, &status(15.0, None));
+        assert_eq!(pressure_of(&context.step(&status(35.0, None), None)), 6.5);
+        context.step(&status(54.0, None), None);
+        assert_eq!(context.current_step, Some(1));
+        context.step(&status(55.5, None), None);
+        assert_eq!(context.current_step, Some(2));
     }
 
     #[test]

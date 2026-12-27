@@ -678,7 +678,7 @@
           {
             "condition": {
               "StateConditionMet": {
-                "InputVolumeAboveRelativeToStart": [
+                "InputVolumeAboveInStep": [
                   0,
                   {
                     "Static": 55.0
@@ -1035,7 +1035,7 @@
           {
             "condition": {
               "StateConditionMet": {
-                "InputVolumeAboveRelativeToStart": [
+                "InputVolumeAboveInStep": [
                   0,
                   {
                     "Static": 55.0

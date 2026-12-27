@@ -117,6 +117,7 @@ fn is_stop(exit: &RoutineExit, index: usize, end: usize) -> bool {
                     StateCondition::OutputWeightAbove(..)
                         | StateCondition::InputVolumeAboveRelativeToStart(..)
                         | StateCondition::InputVolumeAboveWithoutScale(..)
+                        | StateCondition::InputVolumeAboveInStep(..)
                 )
         )
 }

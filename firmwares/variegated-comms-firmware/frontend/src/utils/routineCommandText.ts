@@ -195,9 +195,9 @@ export function getRoutineCommandSummary(
   }
 
   if (command.type === 'RampGroupTargetOverVolume') {
-    const [index, mode, start, end, until] = command.value;
+    const [index, mode, start, end, over] = command.value;
     const { name, unit } = volumeRampQuantity(mode);
-    return `Move ${groupName(index)} ${name} from ${getParameterValueDisplay(start, unit)} to ${getParameterValueDisplay(end, unit)} until ${getParameterValueDisplay(until, { type: 'Milliliters' })} of water`;
+    return `Move ${groupName(index)} ${name} from ${getParameterValueDisplay(start, unit)} to ${getParameterValueDisplay(end, unit)} over ${getParameterValueDisplay(over, { type: 'Milliliters' })} of water`;
   }
 
   return 'Unknown command';

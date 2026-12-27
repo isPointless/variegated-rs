@@ -216,6 +216,15 @@ fn state_progress(
             subject: MeasurementSubject::InputVolume,
         }),
 
+        // The status says what the shot had, not what it had when this step began. So only the
+        // target, rather than a total that would look much further along than the step is.
+        StateCondition::InputVolumeAboveInStep(_group, target) => Some(ExitProgress {
+            current: None,
+            target: resolve(target, status, routine),
+            unit: ParameterUnit::Milliliters,
+            subject: MeasurementSubject::InputVolume,
+        }),
+
         StateCondition::GroupOutputConductivityAbove(group, target)
         | StateCondition::GroupOutputConductivityBelow(group, target) => Some(ExitProgress {
             current: status

@@ -286,16 +286,20 @@ impl Editor {
 
     fn change_step(&mut self, index: usize, by: i16) {
         // How far this step's amounts may go: they count from the start of the shot, so they lie
-        // between those of the steps around it.
-        let bounds = |amount: fn(&Until) -> Option<u16>| {
-            let before = self.plan.steps[..index].iter().rev().find_map(|step| amount(&step.until));
-            let after = self.plan.steps[index + 1..].iter().find_map(|step| amount(&step.until));
+        // between those of the steps around it. The ml of a program are its own, so they are free.
+        let bounds = |amount: fn(&PlanStep) -> Option<u16>, stop: Option<u16>| {
+            let before = self.plan.steps[..index].iter().rev().find_map(amount);
+            let after = self.plan.steps[index + 1..].iter().find_map(amount);
             let lowest = before.unwrap_or(1);
-            let highest = after.or(amount(&self.plan.stop)).unwrap_or(MAX_AMOUNT);
+            let highest = after.or(stop).unwrap_or(MAX_AMOUNT);
             (lowest, highest.max(lowest))
         };
-        let millilitres = bounds(|until| until.millilitres);
-        let grams = bounds(|until| until.grams);
+        let millilitres = if self.plan.steps[index].end.is_some() {
+            (1, MAX_AMOUNT)
+        } else {
+            bounds(PlanStep::total_millilitres, self.plan.stop.millilitres)
+        };
+        let grams = bounds(|step| step.until.grams, self.plan.stop.grams);
 
         let step = &mut self.plan.steps[index];
         match self.field {
@@ -359,8 +363,8 @@ impl Editor {
                     &mut bottom,
                     ' ',
                     self.plan.stop.seconds,
-                    self.plan.stop.millilitres.map(|value| (value, false)),
-                    self.plan.stop.grams.map(|value| (value, false)),
+                    self.plan.stop.millilitres.map(|value| (value, "")),
+                    self.plan.stop.grams.map(|value| (value, "")),
                     self.field,
                 );
             }
@@ -381,12 +385,17 @@ impl Editor {
                 if let Some(range) = step_row(&mut top, index, step, self.field) {
                     blinking = Some((0, range));
                 }
+                let taken_over = |(value, later): (u16, bool)| (value, if later { "=" } else { "" });
+                let millilitres = match (step.end, step.until.millilitres) {
+                    (Some(_), Some(own)) => Some((own, "+")),
+                    _ => self.plan.millilitres_of(index).map(taken_over),
+                };
                 let amounts = amounts(
                     &mut bottom,
                     '>',
                     step.until.seconds,
-                    self.plan.millilitres_of(index),
-                    self.plan.grams_of(index),
+                    millilitres,
+                    self.plan.grams_of(index).map(taken_over),
                     self.field,
                 );
                 blinking = blinking.or(amounts);
@@ -490,13 +499,14 @@ fn write_value<const N: usize>(row: &mut heapless::String<N>, target: Target, st
     };
 }
 
-/// `>10s   --ml  --g`. An amount taken over from a later step is marked with `=`.
+/// `>10s   --ml  --g`. Each amount comes with its mark: `=` when it is taken over from a later step,
+/// `+` for the ml of a program, which come on top of what the shot already had.
 fn amounts(
     row: &mut heapless::String<ROW_WIDTH>,
     lead: char,
     seconds: Option<u16>,
-    millilitres: Option<(u16, bool)>,
-    grams: Option<(u16, bool)>,
+    millilitres: Option<(u16, &str)>,
+    grams: Option<(u16, &str)>,
     field: Field,
 ) -> Option<(usize, Range<usize>)> {
     let mut text = heapless::String::<4>::new();
@@ -507,10 +517,9 @@ fn amounts(
     let _ = write!(row, "{lead}{text:<4}");
     for (amount, unit) in [(millilitres, "ml"), (grams, "g")] {
         let _ = match amount {
-            Some((value, false)) => write!(row, "{value:>4}{unit}"),
-            Some((value, true)) => {
+            Some((value, mark)) => {
                 let mut text = heapless::String::<4>::new();
-                let _ = write!(text, "={value}");
+                let _ = write!(text, "{mark}{value}");
                 write!(row, "{text:>4}{unit}")
             }
             None => write!(row, "  --{unit}"),
@@ -618,6 +627,28 @@ mod tests {
     }
 
     #[test]
+    fn a_program_counts_its_own_ml() {
+        let mut first = step(Target::Pressure, 30);
+        first.until.millilitres = Some(30);
+        let mut program = step(Target::Pressure, 90);
+        program.end = Some(40);
+        let stop = Until { millilitres: Some(80), ..Until::default() };
+        let mut editor = Editor::new(plan(stop, &[first, program]), ShotPlan::default_for(0));
+        press(&mut editor, 2, Edit::NextScreen);
+        press(&mut editor, 5, Edit::Next);
+        assert_eq!(editor.field(), Field::Millilitres);
+        // From 1, not from the 30 of the step before it.
+        editor.handle(Edit::Change(1));
+        editor.handle(Edit::Change(19));
+        assert_eq!(text(&editor)[1], ">--s  +20ml  --g");
+        // A held button stops at the lowest value; one press more is off.
+        editor.handle(Edit::Change(-100));
+        assert_eq!(text(&editor)[1], ">--s   +1ml  --g");
+        editor.handle(Edit::Change(-1));
+        assert_eq!(text(&editor)[1], ">--s   --ml  --g");
+    }
+
+    #[test]
     fn deleting_the_only_step_brings_back_the_default() {
         let mut changed = ShotPlan::default_for(1);
         changed.steps[0].value = 60;
@@ -639,12 +670,15 @@ mod tests {
         later.end = Some(100);
         later.limit = Some(105);
         later.until = Until { seconds: Some(120), millilitres: Some(110), grams: Some(110) };
-        let mut editor = Editor::new(plan(Until::default(), &[wide, later]), ShotPlan::default_for(0));
+        let mut last = step(Target::Pressure, 90);
+        last.until = Until { seconds: None, millilitres: Some(110), grams: Some(110) };
+        let steps = plan(Until::default(), &[wide, later, last]);
+        let mut editor = Editor::new(steps, ShotPlan::default_for(0));
         editor.handle(Edit::NextScreen);
         assert_eq!(text(&editor), ["1P 10.5>10.0F4.0", ">120s=110ml=110g"]);
         press(&mut editor, 6, Edit::Next);
         editor.handle(Edit::Next);
-        assert_eq!(text(&editor)[0], "2D 100>100 P10.5");
+        assert_eq!(text(&editor), ["2D 100>100 P10.5", ">120s+110ml 110g"]);
     }
 
     #[test]

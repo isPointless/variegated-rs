@@ -100,7 +100,7 @@ use crate::ws_types::{EncodedPayload, QueryOutcome};
 ///
 /// And appended variants: `BluetoothDriverKind` from `Felicita` (5) up to and including
 /// `CoffeeScale` (22), `RefusalReason` from `Busy`, `StateCondition::InputVolumeAboveWithoutScale` and
-/// `RoutineCommand::RampGroupTargetOverVolume`.
+/// `InputVolumeAboveInStep`, and `RoutineCommand::RampGroupTargetOverVolume`.
 ///
 /// Every message that carries a `Status` or a `Configuration` is longer, so a v3 reader can not
 /// follow it.
