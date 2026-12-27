@@ -145,25 +145,14 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Listen window for a user-initiated discovery scan.
 ///
-/// # These are not the times they look like -- read this before changing them
+/// # The window is short on purpose
 ///
-/// `LeSetScanParams` and `LeCreateConn` take their scan interval and window as
-/// `bt_hci::param::Duration<10_000>`, so trouble-host's `bt_hci_duration` divides what it
-/// is given by 10 000 µs to get the raw HCI value. The Bluetooth spec defines that field
-/// in units of **0.625 ms**. So the number reaching the air is *sixteen times shorter*
-/// than the `Duration` written here, and what actually has to be legal is the raw value:
-/// the spec requires `0x0004..=0x4000`, and window must not exceed interval.
-///
-/// Getting that wrong is not a subtle degradation. 30 ms here divides to a raw 3, which
-/// is below the minimum, and the controller rejects the whole command with
-/// `Invalid HCI Command Parameters` -- no scan at all, which is exactly what happened.
-///
-/// So, concretely:
-///
-/// | written here | raw HCI | on air |
-/// |---|---|---|
-/// | window 300 ms | 30 | 18.75 ms |
-/// | interval 1000 ms | 100 | 62.5 ms |
+/// These used to be 300 ms and 1000 ms, under a note that the radio saw a sixteenth of that.
+/// That was true of an older bt-hci, which counted this field in 10 ms steps where the
+/// specification counts in 0.625 ms. The version in use counts correctly, so what is written
+/// here is what goes on air -- and 300 ms of not listening to Wi-Fi is long enough to cost a
+/// retransmission. 30 ms in every 100 keeps the same share of airtime in pieces Wi-Fi can
+/// live with.
 ///
 /// # Why this regime
 ///
@@ -172,15 +161,30 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 /// because somebody is standing at the machine waiting for their scale to appear, so it
 /// buys discovery latency with airtime it only spends briefly.
 ///
-/// The ratio -- 30% duty cycle -- is what matters and is unaffected by the unit
-/// confusion above. That is heavy for a single-antenna radio also carrying Wi-Fi and the
+/// The ratio is a 30% duty cycle. That is heavy for a single-antenna radio also carrying Wi-Fi and the
 /// live links to the peripherals themselves, since the ACAIA driver drops its connection
 /// after a couple of missed heartbeats. Hence the caller's time box and the application
 /// processor refusing a scan outright while a shot is running. If a connected scale turns
 /// out not to survive a scan, widen the interval here first.
-const DISCOVERY_SCAN_WINDOW: Duration = Duration::from_millis(300);
-/// See [`DISCOVERY_SCAN_WINDOW`] -- in particular the note that this is not 1 s on air.
-const DISCOVERY_SCAN_INTERVAL: Duration = Duration::from_millis(1000);
+const DISCOVERY_SCAN_WINDOW: Duration = Duration::from_millis(30);
+/// See [`DISCOVERY_SCAN_WINDOW`].
+const DISCOVERY_SCAN_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long the radio waits without hearing a peripheral before it calls the link gone.
+///
+/// The stack's own default is 8 s, and for all of it a scale that has walked out of range looks
+/// connected. Two seconds is twenty-five connection intervals: long enough to ride out Wi-Fi
+/// taking the antenna, short enough that a shot notices.
+///
+/// Only the opening value. A peripheral may ask for its own, and is given it.
+const LINK_SUPERVISION_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long to leave a peripheral alone after its link dropped.
+///
+/// Several scales advertise again at once and then refuse, or accept and never answer, a
+/// connection made in the first moments. A failed attempt costs the slot five seconds, so
+/// waiting a little is the faster way back.
+const RECONNECT_COOLDOWN: Duration = Duration::from_millis(1500);
 
 /// How many times to try starting a scan before giving up, and how long to wait between.
 ///
@@ -272,6 +276,8 @@ pub(crate) struct DeviceState<'a, P: PacketPool> {
     /// attempt re-issued on another slot's behalf does not reset it. Cleared when the link
     /// is established, which is also when it is reported.
     wanted_since: Option<embassy_time::Instant>,
+    /// Not listed for connecting before this moment; see [`RECONNECT_COOLDOWN`].
+    not_before: Option<embassy_time::Instant>,
     /// What pairing on the current link came to, until a driver takes it.
     ///
     /// Written by [`BleConnectionManager::run_link_events`], cleared whenever the link is
@@ -305,6 +311,7 @@ impl<'a, P: PacketPool> BleConnectionManagerShared<'a, P> {
                 connection: None,
                 state: ConnectionState::Disconnected,
                 wanted_since: None,
+                not_before: None,
                 pairing: None,
             };
             // Capacity is a const generic on a heapless map, so this is the one failure
@@ -392,14 +399,19 @@ impl<'a, P: PacketPool> BleConnectionManagerShared<'a, P> {
 
     /// Every address that wants a link and does not have one.
     ///
+    /// A device still inside its [`RECONNECT_COOLDOWN`] is left out; the housekeeping tick picks
+    /// it up when that ends.
+    ///
     /// Deliberately *not* filtered on [`ConnectionState::Connecting`], the way the old
     /// per-device loop was. There is now one attempt covering all of these at once, so
     /// "connecting" is a property of the whole set rather than of an individual device,
     /// and excluding them here would empty the list the moment the attempt started.
     pub(crate) fn wanted_addresses(&self) -> Vec<BdAddr, 8> {
         let mut addrs = Vec::new();
+        let now = embassy_time::Instant::now();
         for (address, state) in self.devices.iter() {
-            if state.maintain_connection && state.connection.is_none() {
+            let rested = state.not_before.is_none_or(|not_before| now >= not_before);
+            if state.maintain_connection && state.connection.is_none() && rested {
                 let _ = addrs.push(*address);
             }
         }
@@ -422,6 +434,7 @@ impl<'a, P: PacketPool> BleConnectionManagerShared<'a, P> {
                 state.connection = None;
                 state.state = ConnectionState::Disconnected;
                 state.pairing = None;
+                state.not_before = Some(embassy_time::Instant::now() + RECONNECT_COOLDOWN);
                 changed = true;
             }
         }
@@ -837,7 +850,10 @@ impl<'a, C: Controller, P: PacketPool> BleConnectionManager<'a, C, P> {
             }
 
             let config = ConnectConfig {
-                connect_params: Default::default(),
+                connect_params: RequestedConnParams {
+                    supervision_timeout: LINK_SUPERVISION_TIMEOUT,
+                    ..Default::default()
+                },
                 scan_config: ScanConfig {
                     active: false,
                     filter_accept_list: &accept_list,
@@ -946,11 +962,18 @@ impl<'a, C: Controller, P: PacketPool> BleConnectionManager<'a, C, P> {
                             break;
                         }
 
-                        // A dropped link is the only thing a tick can discover, and it is
-                        // also the only thing that makes this accept list stale. Anything
-                        // else and the attempt continues untouched.
+                        // A dropped link makes this accept list stale, and so does a
+                        // cooldown ending. Anything else and the attempt continues untouched.
                         if self.shared.borrow_mut().sweep_disconnected() {
                             self.connection_changed.sender().send(());
+                            sink.connect_restarted();
+                            break;
+                        }
+
+                        // The set can also change by the clock alone: a device that was
+                        // resting after a dropped link has rested enough. Nothing signals
+                        // that, so it is looked for here.
+                        if self.shared.borrow().wanted_addresses() != listed {
                             sink.connect_restarted();
                             break;
                         }

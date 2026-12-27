@@ -58,7 +58,25 @@ export const BluetoothDriverKindSchema = enumType('BluetoothDriverKind', {
   AcaiaOld: unitVariant('AcaiaOld'),
   Bookoo: unitVariant('Bookoo'),
   AcaiaNew: unitVariant('AcaiaNew'),
-  UlanziD100H: unitVariant('UlanziD100H')
+  UlanziD100H: unitVariant('UlanziD100H'),
+  Felicita: unitVariant('Felicita'),
+  Decent: unitVariant('Decent'),
+  Espressi: unitVariant('Espressi'),
+  HiroiaJimmy: unitVariant('HiroiaJimmy'),
+  Skale: unitVariant('Skale'),
+  EurekaPrecisa: unitVariant('EurekaPrecisa'),
+  SmartChef: unitVariant('SmartChef'),
+  Difluid: unitVariant('Difluid'),
+  DifluidTi: unitVariant('DifluidTi'),
+  VariaAku: unitVariant('VariaAku'),
+  Timemore: unitVariant('Timemore'),
+  TimemoreBasic: unitVariant('TimemoreBasic'),
+  Blackcoffee: unitVariant('Blackcoffee'),
+  Futula: unitVariant('Futula'),
+  WeighMyBru: unitVariant('WeighMyBru'),
+  WeighMaster: unitVariant('WeighMaster'),
+  MpyCoffee: unitVariant('MpyCoffee'),
+  CoffeeScale: unitVariant('CoffeeScale')
 });
 
 export const BoilerControlModeSchema = enumType('BoilerControlMode', {

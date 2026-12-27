@@ -115,6 +115,50 @@ pub enum BluetoothDriverKind {
     ///
     /// Appended, never inserted -- see the note above.
     UlanziD100H,
+    /// Felicita Arc, Incline and Parallel. The first of the scales served by one shared driver, down
+    /// to [`Self::CoffeeScale`]. Of these only the Felicita has been confirmed on real hardware.
+    Felicita,
+    /// Decent Scale.
+    Decent,
+    /// Espressi Scale.
+    Espressi,
+    /// Hiroia Jimmy.
+    HiroiaJimmy,
+    /// Atomax Skale 2.
+    Skale,
+    /// Eureka Precisa.
+    EurekaPrecisa,
+    /// SmartChef. Has no tare command, so it is tared in software.
+    SmartChef,
+    /// DiFluid Microbalance.
+    Difluid,
+    /// DiFluid Microbalance Ti.
+    DifluidTi,
+    /// Varia Aku and Aku Mini.
+    VariaAku,
+    /// The older Timemore scale.
+    Timemore,
+    /// Timemore Basic 3 and Dot.
+    TimemoreBasic,
+    /// Blackcoffee.io. Has no tare command either.
+    Blackcoffee,
+    /// Futula and LFSmart.
+    Futula,
+    /// WeighMyBru, a do-it-yourself scale.
+    WeighMyBru,
+    /// WeighMaster ECS-02 and Mantabrew.
+    WeighMaster,
+    /// The do-it-yourself "mpy-coffee" scale.
+    MpyCoffee,
+    /// The do-it-yourself "coffee-scale".
+    CoffeeScale,
+}
+
+impl BluetoothDriverKind {
+    /// Whether this driver speaks to a scale, and so may be connected to without being asked.
+    pub const fn is_scale(self) -> bool {
+        !matches!(self, Self::BelkaPortal | Self::UlanziD100H)
+    }
 }
 
 /// One entry in the association list.
@@ -787,6 +831,15 @@ mod tests {
         assert_eq!(
             postcard::to_slice(&BluetoothDriverKind::UlanziD100H, &mut buf).expect("serialize")[0],
             4
+        );
+        // The scales of one shared driver, first and last.
+        assert_eq!(
+            postcard::to_slice(&BluetoothDriverKind::Felicita, &mut buf).expect("serialize")[0],
+            5
+        );
+        assert_eq!(
+            postcard::to_slice(&BluetoothDriverKind::CoffeeScale, &mut buf).expect("serialize")[0],
+            22
         );
     }
 

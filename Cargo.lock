@@ -5447,6 +5447,7 @@ dependencies = [
  "variegated-improv-trouble",
  "variegated-instrumentation",
  "variegated-log",
+ "variegated-scale-codec",
  "variegated-scale-trouble-driver",
  "variegated-schema-export",
  "variegated-shot-upload",

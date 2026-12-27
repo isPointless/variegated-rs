@@ -11,7 +11,7 @@ use crate::acaia_old::{
     Error,
 };
 pub use variegated_scale_codec::acaia::TimerOp;
-use variegated_scale_codec::acaia::{Frame, Reassembler};
+use variegated_scale_codec::acaia::{Frame, Reassembler, CMD_INFO};
 
 /// Notification stream for ACAIA Old protocol scale events
 ///
@@ -73,6 +73,9 @@ impl<'a> ScaleNotificationStream<'a> {
                 match frame {
                     Frame::Weight(w) => {
                         return Ok(ScaleEvent::Weight(WeightMeasurement { weight: w.grams }));
+                    }
+                    Frame::Other { command: CMD_INFO, .. } => {
+                        return Ok(ScaleEvent::IdentityRequested);
                     }
                     // Timer, button, status and unrecognised frames are discarded here
                     // exactly as they always were. `ScaleEvent` has one variant and the
@@ -284,6 +287,18 @@ impl<'a, C: Controller, P: PacketPool> AcaiaOldGattClient<'a, C, P> {
             })?;
 
         Ok(())
+    }
+
+    /// Send the identification again, for a scale that asks who is connected.
+    pub async fn send_identification(&self) -> Result<(), Error> {
+        let characteristic = self.ensure_characteristic().await?;
+        self.client
+            .write_characteristic_without_response(&characteristic, &IDENTIFICATION_MSG)
+            .await
+            .map_err(|_| {
+                defmt::warn!("Failed to write identification");
+                Error::WriteFailed
+            })
     }
 
     /// Initialize the scale connection and subscribe to notifications

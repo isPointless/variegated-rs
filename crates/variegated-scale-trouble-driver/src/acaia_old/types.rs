@@ -88,6 +88,10 @@ pub const TIMER_RESET_CMD: [u8; 7] = codec::timer(codec::TimerOp::Reset);
 pub enum ScaleEvent {
     /// Weight measurement update
     Weight(WeightMeasurement),
+    /// The scale introduced itself, which is also how it asks who is connected.
+    ///
+    /// It may stop sending weights until it hears the identification again.
+    IdentityRequested,
 }
 
 /// Weight measurement from the scale

@@ -9,13 +9,31 @@ const NAME_MAX_BYTES = 24;
 /*
  * The two ACAIA entries name model years rather than "old" and "new", because that is what
  * is written on the scale. A Lunar 2021 with AL008 hardware speaks the pre-2021 protocol
- * despite its name, so neither hint can promise correctness -- if weights never arrive,
- * the other ACAIA entry is the first thing to try.
+ * despite its name, so neither hint can promise correctness. The machine tries the other
+ * protocol by itself when the chosen one does not fit.
  */
 const DRIVERS: { kind: BluetoothDriverKind['type']; label: string; hint: string }[] = [
   { kind: 'AcaiaNew', label: 'ACAIA (2021 and later)', hint: 'Pyxis, Lunar 2021, Pearl S, Cinco' },
   { kind: 'AcaiaOld', label: 'ACAIA (pre-2021)', hint: 'Lunar AL010, Pearl 2015' },
   { kind: 'Bookoo', label: 'BooKoo Themis', hint: 'Themis, Themis Mini and Themis Ultra' },
+  { kind: 'Felicita', label: 'Felicita', hint: 'Arc, Incline and Parallel' },
+  { kind: 'Decent', label: 'Decent Scale', hint: 'Scale by Decent Espresso' },
+  { kind: 'Espressi', label: 'Espressi', hint: 'Same protocol as the Decent Scale' },
+  { kind: 'HiroiaJimmy', label: 'Hiroia Jimmy', hint: 'Set to grams and weighing by the machine' },
+  { kind: 'Skale', label: 'Atomax Skale', hint: 'Skale 2' },
+  { kind: 'EurekaPrecisa', label: 'Eureka Precisa', hint: 'Precisa scale by Eureka' },
+  { kind: 'SmartChef', label: 'SmartChef', hint: 'No tare over Bluetooth, the machine subtracts instead' },
+  { kind: 'Difluid', label: 'DiFluid Microbalance', hint: 'Microbalance' },
+  { kind: 'DifluidTi', label: 'DiFluid Microbalance Ti', hint: 'Microbalance Ti' },
+  { kind: 'VariaAku', label: 'Varia Aku', hint: 'Aku and Aku Mini' },
+  { kind: 'Timemore', label: 'Timemore', hint: 'The older Timemore scale' },
+  { kind: 'TimemoreBasic', label: 'Timemore Basic / Dot', hint: 'Basic 3 and Dot' },
+  { kind: 'Blackcoffee', label: 'Blackcoffee', hint: 'No tare over Bluetooth, the machine subtracts instead' },
+  { kind: 'Futula', label: 'Futula', hint: 'Futula and LFSmart' },
+  { kind: 'WeighMyBru', label: 'WeighMyBru', hint: 'Do-it-yourself scale' },
+  { kind: 'WeighMaster', label: 'WeighMaster', hint: 'ECS-02 and Mantabrew' },
+  { kind: 'MpyCoffee', label: 'mpy-coffee', hint: 'Do-it-yourself scale, no tare over Bluetooth' },
+  { kind: 'CoffeeScale', label: 'coffee-scale', hint: 'Do-it-yourself scale, no tare over Bluetooth' },
   { kind: 'BelkaPortal', label: 'Belka Portal', hint: 'Water sensor: conductivity, temperature' },
   { kind: 'UlanziD100H', label: 'Ulanzi D100H', hint: 'Dial and seven keys, for driving the menus' }
 ];

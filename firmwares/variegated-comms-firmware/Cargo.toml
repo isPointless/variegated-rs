@@ -78,6 +78,7 @@ variegated-improv-trouble = { path = "../../crates/variegated-improv-trouble", f
 variegated-comms-api-types = { path = "../../crates/variegated-comms-api-types" }
 variegated-trouble-connection-manager = { path = "../../crates/variegated-trouble-connection-manager" }
 variegated-belka-portal-trouble-driver = { path = "../../crates/variegated-belka-portal-trouble-driver" }
+variegated-scale-codec = { path = "../../crates/variegated-scale-codec", features = ["defmt"] }
 variegated-scale-trouble-driver = { path = "../../crates/variegated-scale-trouble-driver" }
 # The dial's report decoding and rotation sampling. A codec crate rather than a
 # `-trouble-driver` one so that it can host tests; the BLE half of the dial lives in

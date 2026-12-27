@@ -1,4 +1,4 @@
-//! The scale measurement loop, and the two protocols that run in it.
+//! The scale measurement loop, and the protocols that run in it.
 //!
 //! # Why this is one function and not one per driver
 //!
@@ -49,17 +49,23 @@ use embassy_time::{Duration, Instant, Timer};
 use trouble_host::prelude::{BdAddr, Connection};
 use variegated_adc_tools::{ConversionParameters, KalmanFilterParameters};
 use variegated_scale_trouble_driver::acaia_new::{
-    AcaiaNewDriver, AcaiaNewGattClient, AcaiaNewNotificationStream, ScaleEvent as AcaiaNewEvent,
+    AcaiaNewDriver, AcaiaNewGattClient, AcaiaNewNotificationStream, Error as AcaiaNewError,
+    ScaleEvent as AcaiaNewEvent,
 };
 use variegated_scale_trouble_driver::acaia_old::{
-    AcaiaOldDriver, AcaiaOldGattClient, ScaleEvent as AcaiaScaleEvent,
+    AcaiaOldDriver, AcaiaOldGattClient, Error as AcaiaOldError, ScaleEvent as AcaiaScaleEvent,
     ScaleNotificationStream as AcaiaScaleNotificationStream, TimerOp as AcaiaTimerOp,
 };
 use variegated_scale_trouble_driver::bookoo::{
     BookooDriver, BookooGattClient, BookooNotificationStream, Command as BookooCommand,
     ScaleEvent as BookooScaleEvent,
 };
-use variegated_controller_types::bluetooth::MAX_BLUETOOTH_PERIPHERALS;
+use variegated_scale_trouble_driver::simple::{
+    Model, Op as SimpleOp, Protocol as SimpleProtocol, SimpleGattClient, SimpleNotificationStream,
+    Writes,
+};
+use variegated_scale_codec::acaia::CMD_INFO as ACAIA_INFO;
+use variegated_controller_types::bluetooth::{BluetoothDriverKind, MAX_BLUETOOTH_PERIPHERALS};
 use variegated_controller_types::{ExternalPeripheralSensorReading, PeripheralId, ScaleOp};
 use variegated_log::{log_error, log_info, log_warn};
 
@@ -241,8 +247,8 @@ pub struct ScaleSample {
 ///
 /// Split from [`ScaleSession`] because the stream borrows the GATT client, so the client
 /// has to be a local of [`run_scale_slot`] and cannot be owned by the thing that reads it.
-/// `'static` because every implementation is a unit struct naming a protocol, never a
-/// value with a borrow in it. Stating it here is what lets [`ScaleProtocol::open`] return
+/// `'static` because every implementation names a protocol -- a unit struct, or [`Simple`] with
+/// the model in it -- and is never a value with a borrow in it. Stating it here is what lets [`ScaleProtocol::open`] return
 /// `Self::Session<'g>` without carrying a `where Self: 'g` onto every call site.
 #[allow(async_fn_in_trait)]
 pub trait ScaleProtocol: 'static {
@@ -259,7 +265,7 @@ pub trait ScaleProtocol: 'static {
         Self: 'g;
 
     /// What this protocol is called in log lines.
-    const NAME: &'static str;
+    fn name(&self) -> &'static str;
 
     /// Whether the scale reports flow itself.
     ///
@@ -272,11 +278,9 @@ pub trait ScaleProtocol: 'static {
     /// `variegated_hal::scale::bluetooth`.
     const NATIVE_FLOW: bool;
 
-    /// Whether the link is up, without touching it.
-    async fn is_connected(handle: &SlotHandle, stack: &'static SlotStack, address: BdAddr) -> bool;
-
     /// Build a GATT client. The `Connection` comes back so the caller can keep it alive.
     async fn connect(
+        &self,
         handle: &SlotHandle,
         stack: &'static SlotStack,
         address: BdAddr,
@@ -289,7 +293,19 @@ pub trait ScaleProtocol: 'static {
     async fn run_gatt_task(gatt: &Self::Gatt);
 
     /// Subscribe and perform whatever handshake the protocol requires, in its own order.
-    async fn open(gatt: &Self::Gatt) -> Option<Self::Session<'_>>;
+    async fn open<'g>(&self, gatt: &'g Self::Gatt) -> Result<Self::Session<'g>, OpenError>;
+}
+
+/// Why a connected scale did not become a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// The scale does not serve what this protocol needs, so it speaks another one.
+    ///
+    /// Also what a link that died during discovery looks like. That costs nothing: whoever acts
+    /// on this tries the other protocol and comes back.
+    WrongProtocol,
+    /// Anything else.
+    Failed,
 }
 
 /// A connected scale. One per link, dropped when the link goes.
@@ -387,6 +403,18 @@ impl ReadingPublisher {
     }
 }
 
+/// How long a scale may send nothing before it is reconnected.
+///
+/// A link can stay up with nothing coming over it: the scale's own firmware has wedged, or a
+/// subscription was lost. The last weight would then stand as if it were live.
+const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Where the doubling stops; see `silence_limit` in [`run_scale_slot`].
+const SILENCE_LIMIT_MAX: Duration = Duration::from_secs(60);
+
+/// How long a scale must have been heard for its earlier silences to be forgotten.
+const SILENCE_FORGIVEN_AFTER: Duration = Duration::from_secs(30);
+
 /// Whether the inner loop should keep going or tear the link down.
 enum Step {
     Continue,
@@ -397,7 +425,11 @@ enum Step {
 ///
 /// See the module docs for why this is generic rather than duplicated, and
 /// [`ScaleSession::tick`] for the structural reason the ACAIA heartbeat cannot be skipped.
+///
+/// Returns only when the scale turns out to speak another protocol; the caller decides what to
+/// try next. Everything else is retried in here.
 pub async fn run_scale_slot<P: ScaleProtocol>(
+    protocol: &P,
     handle: SlotHandle,
     stack: &'static SlotStack,
     address: BdAddr,
@@ -418,8 +450,14 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
         1,
     >,
 ) {
+    // How long the scale may send nothing before the link is dropped and made again.
+    //
+    // Doubled each time that changes nothing: a scale that only speaks when the weight changes
+    // is quiet without anything being wrong, and must not be reconnected every five seconds.
+    let mut silence_limit = SILENCE_LIMIT;
+
     loop {
-        if !P::is_connected(&handle, stack, address).await {
+        if !handle.register_device(address).is_connected().await {
             status::set_slot_connected(slot, false);
             // Blocks until the connection manager establishes the link, rather than waking
             // once a second to ask. The manager keeps one connect outstanding across every
@@ -429,27 +467,32 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
             continue;
         }
 
-        log_info!("{} scale connected, creating GATT client...", P::NAME);
+        log_info!("{} scale connected, creating GATT client...", protocol.name());
 
-        let made_progress = match P::connect(&handle, stack, address).await {
+        let made_progress = match protocol.connect(&handle, stack, address).await {
             Some((_conn, gatt)) => {
-                log_info!("{} GATT client created", P::NAME);
+                log_info!("{} GATT client created", protocol.name());
 
                 // Whether `open` got as far as a session, for telling the two ways the GATT
                 // task can end first apart; see `made_progress` below.
                 let session_opened = Cell::new(false);
+                let wrong_protocol = Cell::new(false);
 
                 // The link's own events -- connection parameter requests above all, which a
                 // scale drops the link over if they go unanswered -- are not read here. The
                 // connection manager reads them for every peripheral; see
                 // `BleConnectionManager::run_link_events`.
                 let opened = select(P::run_gatt_task(&gatt), async {
-                    let Some(mut session) = P::open(&gatt).await else {
-                        log_error!("Failed to initialize {} scale", P::NAME);
-                        return false;
+                    let mut session = match protocol.open(&gatt).await {
+                        Ok(session) => session,
+                        Err(error) => {
+                            log_error!("Failed to initialize {} scale", protocol.name());
+                            wrong_protocol.set(error == OpenError::WrongProtocol);
+                            return false;
+                        }
                     };
 
-                    log_info!("{} scale initialized successfully", P::NAME);
+                    log_info!("{} scale initialized successfully", protocol.name());
                     session_opened.set(true);
 
                     // Only after `open` succeeds, never after `connect` does: a scale that
@@ -475,6 +518,10 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
                     // history rather than differencing the first new sample against a
                     // weight from before the link dropped.
                     let mut flow = FlowEstimator::new();
+                    // Anything the scale sends counts, not only weights: what is being asked is
+                    // whether it is still there.
+                    let mut last_heard = Instant::now();
+                    let session_start = last_heard;
 
                     loop {
                         // Bound before matching, deliberately. The `select3` future holds a
@@ -495,20 +542,38 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
 
                         let step = match event {
                             Either3::First(Ok(sample)) => {
+                                last_heard = Instant::now();
+                                // Talking for a while: whatever made it go quiet has passed.
+                                if last_heard - session_start > SILENCE_FORGIVEN_AFTER {
+                                    silence_limit = SILENCE_LIMIT;
+                                }
                                 publish_sample::<P>(&mut publisher, &mut flow, sample);
                                 Step::Continue
                             }
                             Either3::First(Err(())) => {
-                                log_error!("Failed to read {} event", P::NAME);
+                                log_error!("Failed to read {} event", protocol.name());
                                 Step::Break
                             }
                             Either3::Second(_) => {
-                                if P::is_connected(&handle, stack, address).await {
+                                if last_heard.elapsed() >= silence_limit {
+                                    log_warn!(
+                                        "{} scale has been silent for {} s, reconnecting",
+                                        protocol.name(),
+                                        silence_limit.as_secs()
+                                    );
+                                    silence_limit = (silence_limit * 2).min(SILENCE_LIMIT_MAX);
+                                    // The manager still believes in this link, so it has to be
+                                    // told; it reconnects by itself once the link is down.
+                                    let _ = handle
+                                        .register_device(address)
+                                        .with_connection(|connection| connection.disconnect());
+                                    Step::Break
+                                } else if handle.register_device(address).is_connected().await {
                                     Step::Continue
                                 } else {
                                     log_info!(
                                         "{} connection lost during measurements, exiting",
-                                        P::NAME
+                                        protocol.name()
                                     );
                                     Step::Break
                                 }
@@ -552,7 +617,7 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
                 })
                 .await;
 
-                log_info!("{} GATT task completed, connection dropped", P::NAME);
+                log_info!("{} GATT task completed, connection dropped", protocol.name());
                 status::set_slot_connected(slot, false);
 
                 // `Either::First` means the GATT task ended first. After a session opened,
@@ -566,11 +631,15 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
                 // three times a millisecond, until the executor starved and the MCU crashed.
                 // The manager no longer reports a dead link as up, but nothing here should
                 // depend on that to avoid a spin.
+                if wrong_protocol.get() {
+                    return;
+                }
+
                 match opened {
                     Either::First(()) if !session_opened.get() => {
                         log_warn!(
                             "{} GATT task ended before the session opened; link already down",
-                            P::NAME
+                            protocol.name()
                         );
                         false
                     }
@@ -579,7 +648,7 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
                 }
             }
             None => {
-                log_error!("Failed to create {} GATT client", P::NAME);
+                log_error!("Failed to create {} GATT client", protocol.name());
                 status::set_slot_connected(slot, false);
                 false
             }
@@ -595,7 +664,7 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
         // delay at all -- the top of the loop blocks in `wait_until_connected` until there
         // is something to do, so there is nothing here to spin on.
         if !made_progress {
-            log_info!("Restarting {} measurement loop...", P::NAME);
+            log_info!("Restarting {} measurement loop...", protocol.name());
             Timer::after(Duration::from_secs(5)).await;
         }
     }
@@ -613,6 +682,7 @@ pub struct AcaiaOldSession<'g> {
     gatt: &'g AcaiaOldGattClient<'static, SlotController, SlotPool>,
     stream: AcaiaScaleNotificationStream<'g>,
     last_heartbeat: Instant,
+    last_identity: Instant,
 }
 
 impl ScaleProtocol for AcaiaOld {
@@ -622,15 +692,15 @@ impl ScaleProtocol for AcaiaOld {
     where
         Self: 'g;
 
-    const NAME: &'static str = "ACAIA";
     const NATIVE_FLOW: bool = false;
 
-    async fn is_connected(handle: &SlotHandle, stack: &'static SlotStack, address: BdAddr) -> bool {
-        let device_handle = handle.register_device(address);
-        AcaiaOldDriver::new(device_handle, stack).is_connected().await
+    fn name(&self) -> &'static str {
+        "ACAIA"
     }
 
+
     async fn connect(
+        &self,
         handle: &SlotHandle,
         stack: &'static SlotStack,
         address: BdAddr,
@@ -650,12 +720,15 @@ impl ScaleProtocol for AcaiaOld {
         let _ = gatt.task().await;
     }
 
-    async fn open(gatt: &Self::Gatt) -> Option<Self::Session<'_>> {
+    async fn open<'g>(&self, gatt: &'g Self::Gatt) -> Result<Self::Session<'g>, OpenError> {
         let stream = match gatt.initialize().await {
             Ok(stream) => stream,
             Err(e) => {
                 log_error!("Failed to initialize ACAIA scale: {:?}", e);
-                return None;
+                return Err(match e {
+                    AcaiaOldError::ServiceNotFound => OpenError::WrongProtocol,
+                    _ => OpenError::Failed,
+                });
             }
         };
 
@@ -665,10 +738,11 @@ impl ScaleProtocol for AcaiaOld {
             log_error!("Failed to send initial heartbeat: {:?}", e);
         }
 
-        Some(AcaiaOldSession {
+        Ok(AcaiaOldSession {
             gatt,
             stream,
             last_heartbeat: Instant::now(),
+            last_identity: Instant::now(),
         })
     }
 }
@@ -680,6 +754,15 @@ impl ScaleSession for AcaiaOldSession<'_> {
                 weight: Some(w.weight),
                 ..Default::default()
             }),
+            Ok(AcaiaScaleEvent::IdentityRequested) => {
+                if self.last_identity.elapsed() >= ACAIA_IDENTITY_MIN_INTERVAL {
+                    self.last_identity = Instant::now();
+                    if let Err(e) = self.gatt.send_identification().await {
+                        log_error!("Failed to send ACAIA identification: {:?}", e);
+                    }
+                }
+                Ok(ScaleSample::default())
+            }
             Err(e) => {
                 log_error!("Failed to read ACAIA event: {:?}", e);
                 Err(())
@@ -741,6 +824,7 @@ pub struct AcaiaNewSession<'g> {
     gatt: &'g AcaiaNewGattClient<'static, SlotController, SlotPool>,
     stream: AcaiaNewNotificationStream<'g>,
     last_heartbeat: Instant,
+    last_identity: Instant,
     heartbeats_since_identity: u8,
 }
 
@@ -767,6 +851,12 @@ const ACAIA_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// drops the link on a ten-second rhythm, set this to 1, which is the documented regime.
 const ACAIA_IDENTITY_EVERY_N_HEARTBEATS: u8 = 10;
 
+/// Least time between two answers to a scale asking who is connected.
+///
+/// It may ask on every notification until it is satisfied, and answering each time would fill
+/// the link with the same twenty bytes.
+const ACAIA_IDENTITY_MIN_INTERVAL: Duration = Duration::from_millis(500);
+
 impl ScaleProtocol for AcaiaNew {
     type Gatt = AcaiaNewGattClient<'static, SlotController, SlotPool>;
     type Session<'g>
@@ -774,15 +864,15 @@ impl ScaleProtocol for AcaiaNew {
     where
         Self: 'g;
 
-    const NAME: &'static str = "ACAIA 2021+";
     const NATIVE_FLOW: bool = false;
 
-    async fn is_connected(handle: &SlotHandle, stack: &'static SlotStack, address: BdAddr) -> bool {
-        let device_handle = handle.register_device(address);
-        AcaiaNewDriver::new(device_handle, stack).is_connected().await
+    fn name(&self) -> &'static str {
+        "ACAIA 2021+"
     }
 
+
     async fn connect(
+        &self,
         handle: &SlotHandle,
         stack: &'static SlotStack,
         address: BdAddr,
@@ -802,12 +892,15 @@ impl ScaleProtocol for AcaiaNew {
         let _ = gatt.task().await;
     }
 
-    async fn open(gatt: &Self::Gatt) -> Option<Self::Session<'_>> {
+    async fn open<'g>(&self, gatt: &'g Self::Gatt) -> Result<Self::Session<'g>, OpenError> {
         let stream = match gatt.initialize().await {
             Ok(stream) => stream,
             Err(e) => {
                 log_error!("Failed to initialize ACAIA 2021+ scale: {:?}", e);
-                return None;
+                return Err(match e {
+                    AcaiaNewError::ServiceNotFound => OpenError::WrongProtocol,
+                    _ => OpenError::Failed,
+                });
             }
         };
 
@@ -817,10 +910,11 @@ impl ScaleProtocol for AcaiaNew {
             log_error!("Failed to send initial heartbeat: {:?}", e);
         }
 
-        Some(AcaiaNewSession {
+        Ok(AcaiaNewSession {
             gatt,
             stream,
             last_heartbeat: Instant::now(),
+            last_identity: Instant::now(),
             heartbeats_since_identity: 0,
         })
     }
@@ -849,6 +943,18 @@ impl ScaleSession for AcaiaNewSession<'_> {
                 battery: Some(s.battery_percent as f32),
                 ..Default::default()
             }),
+
+            // The scale asks who is connected. Answered at once: until it hears the identity
+            // again it may send no weights, and the periodic one is ten seconds apart.
+            Ok(AcaiaNewEvent::Other { command: ACAIA_INFO, .. }) => {
+                if self.last_identity.elapsed() >= ACAIA_IDENTITY_MIN_INTERVAL {
+                    self.last_identity = Instant::now();
+                    if let Err(e) = self.gatt.send_identification().await {
+                        log_error!("Failed to send ACAIA 2021+ identification: {:?}", e);
+                    }
+                }
+                Ok(ScaleSample::default())
+            }
 
             // Decoded so the bytes are understood, logged so their arrival is visible,
             // published nowhere -- the same treatment BooKoo's Ultra-only frames get. The
@@ -937,15 +1043,15 @@ impl ScaleProtocol for Bookoo {
     where
         Self: 'g;
 
-    const NAME: &'static str = "BooKoo";
     const NATIVE_FLOW: bool = true;
 
-    async fn is_connected(handle: &SlotHandle, stack: &'static SlotStack, address: BdAddr) -> bool {
-        let device_handle = handle.register_device(address);
-        BookooDriver::new(device_handle, stack).is_connected().await
+    fn name(&self) -> &'static str {
+        "BooKoo"
     }
 
+
     async fn connect(
+        &self,
         handle: &SlotHandle,
         stack: &'static SlotStack,
         address: BdAddr,
@@ -965,12 +1071,12 @@ impl ScaleProtocol for Bookoo {
         let _ = gatt.task().await;
     }
 
-    async fn open(gatt: &Self::Gatt) -> Option<Self::Session<'_>> {
+    async fn open<'g>(&self, gatt: &'g Self::Gatt) -> Result<Self::Session<'g>, OpenError> {
         match gatt.initialize().await {
-            Ok(stream) => Some(BookooSession { gatt, stream }),
+            Ok(stream) => Ok(BookooSession { gatt, stream }),
             Err(e) => {
                 log_error!("Failed to initialize BooKoo scale: {:?}", e);
-                None
+                Err(OpenError::Failed)
             }
         }
     }
@@ -1038,6 +1144,110 @@ impl ScaleSession for BookooSession<'_> {
     async fn tick(&mut self) {}
 }
 
+/// Every scale whose protocol is a row in the codec's table.
+///
+/// The one protocol here that is a value rather than a type: eighteen copies of this loop would
+/// differ only in the bytes they compare.
+pub struct Simple(pub Model);
+
+/// A connected scale from the table.
+pub struct SimpleSession<'g> {
+    gatt: &'g SimpleGattClient<'static, SlotController, SlotPool>,
+    stream: SimpleNotificationStream<'g>,
+    protocol: SimpleProtocol,
+}
+
+impl SimpleSession<'_> {
+    async fn send(&self, writes: &Writes) {
+        if let Err(e) = self.gatt.write(writes).await {
+            log_error!("Failed to write to the scale: {:?}", e);
+        }
+    }
+}
+
+impl ScaleProtocol for Simple {
+    type Gatt = SimpleGattClient<'static, SlotController, SlotPool>;
+    type Session<'g>
+        = SimpleSession<'g>
+    where
+        Self: 'g;
+
+    /// A few of these scales do report flow. None documents how it is filtered, so it is
+    /// derived here like the others and one estimator's behaviour applies to all.
+    const NATIVE_FLOW: bool = false;
+
+    fn name(&self) -> &'static str {
+        self.0.info().name
+    }
+
+    async fn connect(
+        &self,
+        handle: &SlotHandle,
+        stack: &'static SlotStack,
+        address: BdAddr,
+    ) -> Option<(Connection<'static, SlotPool>, Self::Gatt)> {
+        let connection = handle.register_device(address).clone_connection()?;
+        match SimpleGattClient::new(stack, &connection, self.0).await {
+            Ok(gatt) => Some((connection, gatt)),
+            Err(e) => {
+                log_error!("Failed to create {} GATT client: {:?}", self.name(), e);
+                None
+            }
+        }
+    }
+
+    async fn run_gatt_task(gatt: &Self::Gatt) {
+        let _ = gatt.task().await;
+    }
+
+    async fn open<'g>(&self, gatt: &'g Self::Gatt) -> Result<Self::Session<'g>, OpenError> {
+        let stream = match gatt.subscribe().await {
+            Ok(stream) => stream,
+            Err(e) => {
+                log_error!("Failed to subscribe to {}: {:?}", self.name(), e);
+                return Err(OpenError::Failed);
+            }
+        };
+        let protocol = SimpleProtocol::new(self.0);
+        let session = SimpleSession { gatt, stream, protocol };
+        session.send(&session.protocol.setup()).await;
+        Ok(session)
+    }
+}
+
+impl ScaleSession for SimpleSession<'_> {
+    async fn next(&mut self) -> Result<ScaleSample, ()> {
+        let protocol = &mut self.protocol;
+        let reading = self.stream.next(|bytes| protocol.decode(bytes)).await;
+        Ok(ScaleSample {
+            weight: reading.grams,
+            flow: None,
+            battery: reading.battery_percent.map(f32::from),
+        })
+    }
+
+    async fn apply(&mut self, op: ScaleOp) {
+        let ops: &[SimpleOp] = match op {
+            ScaleOp::Tare => &[SimpleOp::Tare],
+            ScaleOp::StartTimer => &[SimpleOp::StartTimer],
+            ScaleOp::StopTimer => &[SimpleOp::StopTimer],
+            ScaleOp::ResetTimer => &[SimpleOp::ResetTimer],
+            ScaleOp::TareAndStartTimer => &[SimpleOp::Tare, SimpleOp::StartTimer],
+            // Only one BooKoo has this.
+            ScaleOp::SetDose(_) => &[],
+        };
+        for op in ops {
+            let writes = self.protocol.command(*op);
+            self.send(&writes).await;
+        }
+    }
+
+    async fn tick(&mut self) {
+        let writes = self.protocol.tick(Instant::now().as_millis());
+        self.send(&writes).await;
+    }
+}
+
 /// Route one sample's fields to their endpoints.
 ///
 /// Flow comes from exactly one of two places and never both, which is what
@@ -1071,5 +1281,61 @@ fn publish_sample<P: ScaleProtocol>(
 
     if let Some(battery) = sample.battery {
         publisher.publish(BLUETOOTH_SCALE_ENDPOINT_BATTERY, battery);
+    }
+}
+
+/// The codec's model for a driver kind, or `None` for a kind with a driver of its own.
+///
+/// Two enums because the wire type cannot depend on a codec, and both matches are written out so
+/// that adding a scale to either stops compiling until it is in the other.
+pub fn simple_model(kind: BluetoothDriverKind) -> Option<Model> {
+    match kind {
+        BluetoothDriverKind::BelkaPortal
+        | BluetoothDriverKind::AcaiaOld
+        | BluetoothDriverKind::Bookoo
+        | BluetoothDriverKind::AcaiaNew
+        | BluetoothDriverKind::UlanziD100H => None,
+        BluetoothDriverKind::Felicita => Some(Model::Felicita),
+        BluetoothDriverKind::Decent => Some(Model::Decent),
+        BluetoothDriverKind::Espressi => Some(Model::Espressi),
+        BluetoothDriverKind::HiroiaJimmy => Some(Model::HiroiaJimmy),
+        BluetoothDriverKind::Skale => Some(Model::Skale),
+        BluetoothDriverKind::EurekaPrecisa => Some(Model::EurekaPrecisa),
+        BluetoothDriverKind::SmartChef => Some(Model::SmartChef),
+        BluetoothDriverKind::Difluid => Some(Model::Difluid),
+        BluetoothDriverKind::DifluidTi => Some(Model::DifluidTi),
+        BluetoothDriverKind::VariaAku => Some(Model::VariaAku),
+        BluetoothDriverKind::Timemore => Some(Model::Timemore),
+        BluetoothDriverKind::TimemoreBasic => Some(Model::TimemoreBasic),
+        BluetoothDriverKind::Blackcoffee => Some(Model::Blackcoffee),
+        BluetoothDriverKind::Futula => Some(Model::Futula),
+        BluetoothDriverKind::WeighMyBru => Some(Model::WeighMyBru),
+        BluetoothDriverKind::WeighMaster => Some(Model::WeighMaster),
+        BluetoothDriverKind::MpyCoffee => Some(Model::MpyCoffee),
+        BluetoothDriverKind::CoffeeScale => Some(Model::CoffeeScale),
+    }
+}
+
+/// The other direction; see [`simple_model`].
+pub fn simple_kind(model: Model) -> BluetoothDriverKind {
+    match model {
+        Model::Felicita => BluetoothDriverKind::Felicita,
+        Model::Decent => BluetoothDriverKind::Decent,
+        Model::Espressi => BluetoothDriverKind::Espressi,
+        Model::HiroiaJimmy => BluetoothDriverKind::HiroiaJimmy,
+        Model::Skale => BluetoothDriverKind::Skale,
+        Model::EurekaPrecisa => BluetoothDriverKind::EurekaPrecisa,
+        Model::SmartChef => BluetoothDriverKind::SmartChef,
+        Model::Difluid => BluetoothDriverKind::Difluid,
+        Model::DifluidTi => BluetoothDriverKind::DifluidTi,
+        Model::VariaAku => BluetoothDriverKind::VariaAku,
+        Model::Timemore => BluetoothDriverKind::Timemore,
+        Model::TimemoreBasic => BluetoothDriverKind::TimemoreBasic,
+        Model::Blackcoffee => BluetoothDriverKind::Blackcoffee,
+        Model::Futula => BluetoothDriverKind::Futula,
+        Model::WeighMyBru => BluetoothDriverKind::WeighMyBru,
+        Model::WeighMaster => BluetoothDriverKind::WeighMaster,
+        Model::MpyCoffee => BluetoothDriverKind::MpyCoffee,
+        Model::CoffeeScale => BluetoothDriverKind::CoffeeScale,
     }
 }

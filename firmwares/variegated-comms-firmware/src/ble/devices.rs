@@ -17,7 +17,7 @@ use variegated_controller_types::debug::DebugEvent;
 use crate::debug::bus;
 use variegated_trouble_connection_manager::BleConnectionManager;
 
-use crate::ble::scale_slot::{run_scale_slot, AcaiaNew, AcaiaOld, Bookoo};
+use crate::ble::scale_slot::{run_scale_slot, simple_model, AcaiaNew, AcaiaOld, Bookoo, Simple};
 
 use crate::ble::scanner::ScanPrinter;
 use crate::ble::status;
@@ -512,25 +512,53 @@ pub async fn ble_slot_task(
                 sensor_sender,
                 &mut brew_sensor_commands,
             )),
-            BluetoothDriverKind::AcaiaOld => alloc::boxed::Box::pin(run_scale_slot::<AcaiaOld>(
-                handle.clone(),
-                stack,
-                BdAddr::new(assignment.address),
-                assignment.id,
-                slot,
-                sensor_sender,
-                &mut scale_commands,
-            )),
-            BluetoothDriverKind::AcaiaNew => alloc::boxed::Box::pin(run_scale_slot::<AcaiaNew>(
-                handle.clone(),
-                stack,
-                BdAddr::new(assignment.address),
-                assignment.id,
-                slot,
-                sensor_sender,
-                &mut scale_commands,
-            )),
-            BluetoothDriverKind::Bookoo => alloc::boxed::Box::pin(run_scale_slot::<Bookoo>(
+            // Two kinds, one arm. Which protocol an ACAIA speaks is not settled by its name or
+            // its model year, so the stored kind is only where to start: a scale that does not
+            // serve that generation's service is tried as the other, and back again. Without a
+            // phone there is nobody to correct a wrong guess.
+            BluetoothDriverKind::AcaiaOld | BluetoothDriverKind::AcaiaNew => {
+                let mut try_new = assignment.driver == BluetoothDriverKind::AcaiaNew;
+                let handle = handle.clone();
+                let scale_commands = &mut scale_commands;
+                alloc::boxed::Box::pin(async move {
+                    let address = BdAddr::new(assignment.address);
+                    loop {
+                        // Boxed apart, so the frame of the generation not in use costs nothing.
+                        if try_new {
+                            alloc::boxed::Box::pin(run_scale_slot(
+                                &AcaiaNew,
+                                handle.clone(),
+                                stack,
+                                address,
+                                assignment.id,
+                                slot,
+                                sensor_sender,
+                                scale_commands,
+                            ))
+                            .await;
+                        } else {
+                            alloc::boxed::Box::pin(run_scale_slot(
+                                &AcaiaOld,
+                                handle.clone(),
+                                stack,
+                                address,
+                                assignment.id,
+                                slot,
+                                sensor_sender,
+                                scale_commands,
+                            ))
+                            .await;
+                        }
+                        try_new = !try_new;
+                        log_info!("ACAIA serves the other generation's service, switching");
+                        // A link that dies during discovery also lands here. The pause keeps
+                        // that from spinning.
+                        Timer::after(Duration::from_millis(500)).await;
+                    }
+                })
+            }
+            BluetoothDriverKind::Bookoo => alloc::boxed::Box::pin(run_scale_slot(
+                &Bookoo,
                 handle.clone(),
                 stack,
                 BdAddr::new(assignment.address),
@@ -552,6 +580,31 @@ pub async fn ble_slot_task(
                     input_sender,
                     bond_sender,
                 ))
+            }
+            // Every other scale. `simple_model` names them one by one, so a driver kind added
+            // later without an arm above does not compile there.
+            kind => {
+                let Some(model) = simple_model(kind) else {
+                    log_warn!("BLE slot {}: no driver for {:?}", slot, kind);
+                    assignments.changed_and(|all| all[slot] != current).await;
+                    continue;
+                };
+                let handle = handle.clone();
+                let scale_commands = &mut scale_commands;
+                alloc::boxed::Box::pin(async move {
+                    let protocol = Simple(model);
+                    run_scale_slot(
+                        &protocol,
+                        handle,
+                        stack,
+                        BdAddr::new(assignment.address),
+                        assignment.id,
+                        slot,
+                        sensor_sender,
+                        scale_commands,
+                    )
+                    .await;
+                })
             }
         };
 

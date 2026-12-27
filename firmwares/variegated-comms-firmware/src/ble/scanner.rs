@@ -17,9 +17,12 @@ use variegated_scale_trouble_driver::acaia_new::{
     acaia_generation_from_name, Generation, ACAIA_NEW_SERVICE_UUID,
 };
 use variegated_scale_trouble_driver::acaia_old::ACAIA_OLD_SERVICE_UUID;
+use variegated_scale_codec::bookoo::is_bookoo_name;
 use variegated_scale_trouble_driver::bookoo::BOOKOO_SERVICE_UUID;
+use variegated_scale_trouble_driver::simple::{model_from_name, model_from_uuid};
 use variegated_trouble_connection_manager::ScanSink;
 
+use crate::ble::scale_slot::simple_kind;
 use crate::channels::BLE_RESCAN_PENDING;
 
 /// What the scanner has to tell the application processor.
@@ -210,7 +213,7 @@ fn driver_for_service(uuid: &Uuid) -> Option<BluetoothDriverKind> {
         // not its own rather than acting on them.
         Some(BluetoothDriverKind::UlanziD100H)
     } else {
-        None
+        model_from_uuid(uuid).map(simple_kind)
     }
 }
 
@@ -316,7 +319,8 @@ fn driver_for_name(name: &str) -> Option<BluetoothDriverKind> {
     match acaia_generation_from_name(name) {
         Some(Generation::Modern) => Some(BluetoothDriverKind::AcaiaNew),
         Some(Generation::Legacy) => Some(BluetoothDriverKind::AcaiaOld),
-        None => None,
+        None if is_bookoo_name(name) => Some(BluetoothDriverKind::Bookoo),
+        None => model_from_name(name).map(simple_kind),
     }
 }
 
