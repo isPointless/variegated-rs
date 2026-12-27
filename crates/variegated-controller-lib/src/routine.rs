@@ -200,7 +200,8 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             let _ = parameters.insert(param.index, param.default);
         }
         if let Some(runtime) = runtime_params {
-            for (idx, value) in runtime {
+            // One that is no number is left out, so that the routine's own default counts.
+            for (idx, value) in runtime.into_iter().filter(|(_, value)| value.is_finite()) {
                 let _ = parameters.insert(idx, value);
             }
         }
@@ -288,7 +289,11 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
     }
 
     fn resolve_value(&self, pv: &ParameterValue) -> f32 {
-        resolve_parameter_value(pv, &self.parameters, &self.routine.derived_parameters)
+        crate::safe_values::resolved(resolve_parameter_value(
+            pv,
+            &self.parameters,
+            &self.routine.derived_parameters,
+        ))
     }
 
     /// Where a transition's ramp starts, or `None` when that cannot be answered.
@@ -369,7 +374,8 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
     }
     
     fn resolve_duration(&self, pv: &ParameterValue) -> Duration {
-        let seconds = self.resolve_value(pv);
+        // A day at most: a larger number doesn't fit the clock, and no step waits that long.
+        let seconds = self.resolve_value(pv).min(86_400.0);
         Duration::from_millis((seconds * 1000.0) as u64)
     }
     
@@ -1051,6 +1057,11 @@ pub trait RoutineRepository {
     async fn optimize_storage(&mut self) -> Result<(), &'static str>;
 }
 
+/// Routines are all kept in memory, here and as a list on the comms processor, and read back at
+/// every boot. Without an end to it, storing enough of them would leave a machine that runs out
+/// of memory each time it starts.
+pub const MAX_STORED_ROUTINES: usize = 64;
+
 pub struct SequentialStorageRoutineRepository<'a, M: RawMutex, T: MultiwriteNorFlash> {
     flash: &'a Mutex<M, T>,
     range: Range<u32>,
@@ -1118,7 +1129,7 @@ impl <'a, M: RawMutex, T: MultiwriteNorFlash> SequentialStorageRoutineRepository
         let mut iterator = storage
             .fetch_all_items(&mut self.deserialization_buffer)
             .await
-            .unwrap();
+            .map_err(|_| "Routine flash could not be read")?;
 
         // An item that will not deserialize is **skipped, not fatal**, and this is the whole
         // difference between losing the routines written by an older firmware and losing the
@@ -1144,9 +1155,15 @@ impl <'a, M: RawMutex, T: MultiwriteNorFlash> SequentialStorageRoutineRepository
             {
                 Ok(Some(item)) => item,
                 Ok(None) => break,
-                Err(_) => {
+                Err(sequential_storage::Error::SerializationError(_)) => {
                     skipped += 1;
                     continue;
+                }
+                // The flash itself, not one item. Reading on could go around forever, and that
+                // would be at boot.
+                Err(_) => {
+                    log_warn!("Routine flash is damaged, using what could be read");
+                    break;
                 }
             };
             let (key, value) = item;
@@ -1236,6 +1253,10 @@ impl <'a, M: RawMutex, T: MultiwriteNorFlash> RoutineRepository for SequentialSt
 
         self.load_from_flash().await?;
 
+        if self.cache.len() >= MAX_STORED_ROUTINES {
+            return Err("No room for another routine");
+        }
+
         // Find first available Custom index
         let mut inner_index = 0u32;
         loop {
@@ -1318,6 +1339,9 @@ impl <'a, M: RawMutex, T: MultiwriteNorFlash> RoutineRepository for SequentialSt
 
         let storage_index = index.to_storage_index();
         // For update, we allow creating new routines (not just updating existing ones)
+        if !self.cache.contains_key(&storage_index) && self.cache.len() >= MAX_STORED_ROUTINES {
+            return Err("No room for another routine");
+        }
         let opt = Some(routine);
         self.store_in_flash(storage_index, &opt).await?;
         self.cache_routine(storage_index, opt.unwrap());

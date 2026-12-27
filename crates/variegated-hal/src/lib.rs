@@ -611,6 +611,7 @@ impl SteamWand {
     }
 
     pub fn set_steam_valve_openness(&mut self, openness: ValveOpenType) -> Result<(), ValveMechanismError> {
+        let openness = openness.min(100);
         self.configured_valve_openness = openness;
         // If currently steaming, apply the new openness immediately
         if self.steaming {

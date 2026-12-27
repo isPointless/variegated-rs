@@ -581,7 +581,7 @@ impl<
     /// The stored free brewing target, at boot.
     pub(super) fn restore_free_brew(&mut self) {
         if let Some(state) = self.operator.record().free_brew {
-            self.configuration.ephemeral.group_brew_control_state = state;
+            self.configuration.ephemeral.group_brew_control_state = crate::safe_values::free_brew(state);
         }
     }
 

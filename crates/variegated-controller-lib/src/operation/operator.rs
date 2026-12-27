@@ -134,7 +134,11 @@ pub struct Operator {
 }
 
 impl Operator {
-    pub fn new(record: OperatorRecord) -> Self {
+    pub fn new(mut record: OperatorRecord) -> Self {
+        // Through the same checks as a setting that is changed: these come from flash.
+        let OperatorSettings { hot_water_seconds, light_when_hot, .. } = record.settings;
+        record.settings.apply(OperatorSetting::HotWaterSeconds(hot_water_seconds));
+        record.settings.apply(OperatorSetting::LightWhenHot(light_when_hot));
         let startup = StartupQuestions::new(record.first_start_answered);
         let mut fill = FillControl::default();
         // Nothing says how the machine was left when it lost power. It may have been emptied.

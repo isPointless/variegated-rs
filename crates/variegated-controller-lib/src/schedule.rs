@@ -418,6 +418,9 @@ impl ScheduleStore for InMemoryScheduleStore {
     }
 }
 
+/// All schedules travel in one message with the settings, so there has to be an end to them.
+pub const MAX_SCHEDULES: usize = 32;
+
 pub struct SequentialStorageScheduleStore<'a, M: RawMutex, T: MultiwriteNorFlash> {
     flash: &'a Mutex<M, T>,
     range: Range<u32>,
@@ -457,7 +460,7 @@ impl <'a, M: RawMutex, T: MultiwriteNorFlash> SequentialStorageScheduleStore<'a,
         let mut iterator = storage
             .fetch_all_items(&mut self.deserialization_buffer)
             .await
-            .unwrap();
+            .map_err(|_| "Schedule flash could not be read")?;
 
         let mut max_index = 0usize;
         // `loop`, not `while let item = ...`: that pattern is irrefutable, so it never ended
@@ -470,9 +473,18 @@ impl <'a, M: RawMutex, T: MultiwriteNorFlash> SequentialStorageScheduleStore<'a,
                 .next::<Option<ScheduleItem>>(&mut self.deserialization_buffer)
                 .await;
 
-            let Ok(item) = item else {
-                log_warn!("Invalid schedule item encountered in flash, stopping load");
-                break;
+            let item = match item {
+                Ok(item) => item,
+                // One that can't be read, from an older firmware for example. The others can,
+                // and the newest ones come last.
+                Err(sequential_storage::Error::SerializationError(_)) => {
+                    log_warn!("Skipping a schedule that can't be read");
+                    continue;
+                }
+                Err(_) => {
+                    log_warn!("Schedule flash is damaged, using what could be read");
+                    break;
+                }
             };
 
             let Some((key, value)) = item else {
@@ -540,6 +552,9 @@ impl <'a, M: RawMutex, T: MultiwriteNorFlash> ScheduleStore for SequentialStorag
         // `?`, not `.ok().unwrap()`. A flash range that will not load is a reason to refuse the
         // write, not to panic -- and this is reached from a web request.
         self.load_from_flash().await?;
+        if self.cache.len() >= MAX_SCHEDULES {
+            return Err("No room for another schedule");
+        }
 
         // Hole-filling: reuse the first index a removal left free.
         let hole = (0..self.next_index).find(|i| !self.cache.contains_key(i));

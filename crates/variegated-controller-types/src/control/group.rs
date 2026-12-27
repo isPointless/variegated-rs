@@ -16,7 +16,10 @@ pub struct ControlCurve {
 impl ControlCurve {
     pub fn evaluate(&self, time_seconds: f32) -> f32 {
         let value = self.a * time_seconds * time_seconds + self.b * time_seconds + self.c;
-        value.clamp(self.min, self.max)
+        // Not `clamp`, which panics on limits that are the wrong way round or no numbers. These
+        // may come from flash or from a web page, and a panic here stops the whole machine.
+        let value = value.max(self.min).min(self.max);
+        if value.is_finite() { value } else { 0.0 }
     }
 }
 

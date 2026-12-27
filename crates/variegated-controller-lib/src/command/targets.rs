@@ -45,12 +45,14 @@ pub fn apply_boiler_values(
     state: &mut BoilerControlState,
     update: BoilerControlTargetValuesUpdate,
 ) {
+    let before = *state;
     if let Some(temperature) = update.temperature {
         state.values.target_temperature = temperature;
     }
     if let Some(pressure) = update.pressure {
         state.values.target_pressure = pressure;
     }
+    crate::safe_values::boiler_state(state, before);
 }
 
 /// Apply a group brew values update, field by field.
@@ -73,6 +75,7 @@ pub fn apply_group_brew_values(
     if let Some(max) = update.max_pressure { values.max_pressure = max; }
     if let Some(max) = update.max_group_flow_rate { values.max_group_flow_rate = max; }
     if let Some(max) = update.max_output_flow_rate { values.max_output_flow_rate = max; }
+    crate::safe_values::group_values(values);
 }
 
 /// `SetBoilerControlTarget`: change the mode, optionally the setpoints with it.
@@ -223,6 +226,10 @@ pub fn set_pid_parameters<C: ConfigurationAccess>(
     target: PidParameterTarget,
     params: PidParameters,
 ) -> TargetOutcome {
+    if !crate::safe_values::usable_pid(&params) {
+        log_error!("PID parameters refused: not numbers a controller can work with");
+        return TargetOutcome::refused();
+    }
     match config.pid_parameters_mut(target) {
         Some(slot) => *slot = params,
         // The index, not the whole target: it is the half that can be wrong, and this

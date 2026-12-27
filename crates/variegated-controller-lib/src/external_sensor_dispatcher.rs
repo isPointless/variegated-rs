@@ -61,8 +61,18 @@ pub struct CommsDeviceDispatcher {
     )>,
 }
 
+/// No scale or sensor measures more than this, in whatever unit it sends.
+const LARGEST_READING: f32 = 1_000_000.0;
+
 impl ExternalSensorDispatcher for CommsDeviceDispatcher {
+    /// A reading that isn't a number, or is an impossible one, is dropped here, before it can end
+    /// up in a flow calculation. To the machine that is a sensor that says nothing, which it knows
+    /// how to handle.
     fn dispatch_reading(&self, reading: &ExternalPeripheralSensorReading) {
+        // Written so that a value that is no number fails it.
+        if !(reading.value.abs() <= LARGEST_READING) {
+            return;
+        }
         if let Some((id, sender)) = &self.brew_sensor {
             if reading.id == *id {
                 let _ = sender.try_send(BelkaUpdate::Reading(reading.clone()));
@@ -192,6 +202,16 @@ mod tests {
 
         dispatcher.dispatch_reading(&reading(SCALE_ID, 18.5));
         assert!(scale.try_receive().is_ok(), "the scale arm stopped working");
+    }
+
+    #[test]
+    fn a_reading_that_is_no_number_goes_nowhere() {
+        let (dispatcher, scale, portal) = both_arms();
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30] {
+            dispatcher.dispatch_reading(&reading(SCALE_ID, value));
+            dispatcher.dispatch_reading(&reading(PORTAL_ID, value));
+        }
+        assert!(scale.try_receive().is_err() && portal.try_receive().is_err());
     }
 
     /// A machine with neither, which is what `NoopDispatcher` covers today -- but the

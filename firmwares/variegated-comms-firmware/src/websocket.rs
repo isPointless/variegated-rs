@@ -1,5 +1,6 @@
 //! WebSocket server for real-time bidirectional communication
 
+use variegated_comms_api_types::web_origin;
 use alloc::vec::Vec;
 use embassy_net::tcp::{TcpSocket, TcpReader, TcpWriter};
 use embassy_net::Stack;
@@ -171,23 +172,21 @@ async fn handle_websocket_connection(
 ) -> Result<(), &'static str> {
     // Perform WebSocket handshake.
     //
-    // One `read`, not a loop, so this only ever holds whatever arrived in the first
-    // segment -- a request split across segments fails here regardless of the size,
-    // and making the buffer bigger does not change that. 512 bytes covers a browser
-    // upgrade request (the parse needs `Sec-WebSocket-Key`, which browsers put in the
-    // first few hundred bytes) without paying for a size that would not help anyway.
-    let mut handshake_buf = [0u8; 512];
-    let n = embedded_io_async::Read::read(&mut socket, &mut handshake_buf).await.map_err(|_| "Failed to read handshake")?;
+    // Read to the end of the headers, however many pieces they come in: `Origin` decides whether
+    // this client gets in, and one that was cut off would look like one that wasn't sent.
+    //
+    // On the heap and dropped before the first frame, rather than an array in this task's future,
+    // which would take its size off the stack for good.
+    let handshake = read_handshake(&mut socket).await?;
+    let request = core::str::from_utf8(&handshake).map_err(|_| "Invalid UTF-8 in handshake")?;
 
-    if n == 0 {
-        return Err("Connection closed during handshake");
+    if !web_origin::allowed(web_origin::header(request, "Host"), web_origin::header(request, "Origin")) {
+        let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
+        let _ = socket.flush().await;
+        return Err("Refused a page from another website");
     }
 
-    // Parse HTTP upgrade request and validate
-    let request = core::str::from_utf8(&handshake_buf[..n]).map_err(|_| "Invalid UTF-8 in handshake")?;
-
-    // Extract Sec-WebSocket-Key from headers
-    let key = extract_websocket_key(request).ok_or("Missing Sec-WebSocket-Key")?;
+    let key = web_origin::header(request, "Sec-WebSocket-Key").ok_or("Missing Sec-WebSocket-Key")?;
 
     // Generate accept key
     let accept_key = generate_accept_key(key);
@@ -203,6 +202,7 @@ async fn handle_websocket_connection(
 
     socket.write_all(response.as_bytes()).await.map_err(|_| "Failed to send handshake response")?;
     socket.flush().await.map_err(|_| "Failed to flush handshake response")?;
+    drop(handshake);
 
     log_info!("WebSocket handshake completed");
 
@@ -920,15 +920,26 @@ async fn handle_client_request_tx(
     Ok(())
 }
 
-/// Extract Sec-WebSocket-Key from HTTP headers
-fn extract_websocket_key(request: &str) -> Option<&str> {
-    for line in request.lines() {
-        let lower = line.to_lowercase();
-        if lower.starts_with("sec-websocket-key:") {
-            return Some(line[18..].trim());
+/// More than any browser sends when it opens a socket, cookies of the router included.
+const MAX_HANDSHAKE_LEN: usize = 2048;
+
+/// Read a request up to and including the empty line that ends its headers.
+async fn read_handshake(socket: &mut TcpSocket<'_>) -> Result<alloc::vec::Vec<u8>, &'static str> {
+    let mut request = alloc::vec::Vec::new();
+    let mut piece = [0u8; 128];
+    while !request.ends_with(b"\r\n\r\n") {
+        let n = embedded_io_async::Read::read(socket, &mut piece)
+            .await
+            .map_err(|_| "Failed to read handshake")?;
+        if n == 0 {
+            return Err("Connection closed during handshake");
         }
+        if request.len() + n > MAX_HANDSHAKE_LEN {
+            return Err("Handshake is too long");
+        }
+        request.extend_from_slice(&piece[..n]);
     }
-    None
+    Ok(request)
 }
 
 /// Generate Sec-WebSocket-Accept key from client key

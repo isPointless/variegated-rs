@@ -336,7 +336,7 @@ impl<'a, M: RawMutex, T: MultiwriteNorFlash, SettingsT: for<'b> Value<'b> + Defa
             &mut data_buffer,
             &self.key,
             settings
-        ).await.expect("Failed to store item");
+        ).await.map_err(|_| "Failed to store settings in flash")?;
 
         // Update the cache with the new settings
         self.cached_value = Some(settings.clone());

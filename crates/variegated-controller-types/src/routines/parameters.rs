@@ -21,19 +21,19 @@ impl RoutineIndex {
     /// Convert RoutineIndex to a bit-packed u16 storage index
     /// Bits 15-14: Type (00=Internal, 01=Function, 10=Custom)
     /// Bits 13-0: Index (0-16383)
+    ///
+    /// An index too large for it becomes the last one there is, where nothing is stored. It comes
+    /// from the web page as often as not, so it may be anything.
     pub fn to_storage_index(&self) -> u16 {
         match self {
             RoutineIndex::Internal(n) => {
-                debug_assert!(*n < 0x4000, "Internal routine index too large");
-                (*n as u16) & 0x3FFF
+                (*n).min(0x3FFF) as u16
             }
             RoutineIndex::Function(n) => {
-                debug_assert!(*n < 0x4000, "Function routine index too large");
-                0x4000 | ((*n as u16) & 0x3FFF)
+                0x4000 | (*n).min(0x3FFF) as u16
             }
             RoutineIndex::Custom(n) => {
-                debug_assert!(*n < 0x4000, "Custom routine index too large");
-                0x8000 | ((*n as u16) & 0x3FFF)
+                0x8000 | (*n).min(0x3FFF) as u16
             }
         }
     }

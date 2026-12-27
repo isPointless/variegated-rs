@@ -889,6 +889,13 @@ pub async fn esp_transceiver_main<M: embassy_sync::blocking_mutex::raw::RawMutex
                                     // Forward CommsStatus to controller
                                     let _ = command_sender.try_send(MachineCommand::UpdateCommsStatus(status));
                                 }
+                                // What the comms processor itself reports, dressed up as a command.
+                                // It has messages of its own for these, so this one came from
+                                // somebody on the network who wants the machine to believe it.
+                                CommsProcessorToApplicationProcessorMessage::Command(
+                                    MachineCommand::UpdateCommsStatus(_)
+                                    | MachineCommand::UpdateBluetoothScan(_),
+                                ) => info!("Ignoring a report that was sent as a command"),
                                 CommsProcessorToApplicationProcessorMessage::Command(command) => {
                                     info!("Forwarding command: {:?}", command);
                                     // `"machine"` rather than the variant name: `MachineCommand`

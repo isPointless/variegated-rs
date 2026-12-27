@@ -1,5 +1,6 @@
 //! HTTP server functionality
 
+use variegated_comms_api_types::web_origin;
 use core::fmt::{Debug, Display};
 use core::net::SocketAddr;
 
@@ -676,6 +677,10 @@ impl Handler for HttpHandler {
         let headers = conn.headers()?;
         let method = headers.method;
         let path = headers.path;
+
+        if !web_origin::allowed(headers.headers.get("Host"), headers.headers.get("Origin")) {
+            return Self::send_response(conn, 403, "Forbidden", "text/plain", b"Not for other websites").await;
+        }
 
         // Route dispatch
         match (method, path) {

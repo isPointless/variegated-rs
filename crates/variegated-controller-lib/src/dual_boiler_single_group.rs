@@ -816,6 +816,8 @@ impl<
                 }
             };
 
+            crate::safe_values::dual_boiler(&mut self.configuration.persistent);
+
             // Compared with what was sent rather than sent once: the stored value has to reach
             // the heater task at boot, and also when it changes behind this loop's back.
             let heater_settings = (
@@ -1708,6 +1710,7 @@ impl<
     /// through a mutex under a timeout, which is the whole reason persistence stayed on the
     /// controllers when the commands themselves were shared.
     async fn save_persistent_configuration(&mut self) {
+        crate::safe_values::dual_boiler(&mut self.configuration.persistent);
         match with_timeout(Duration::from_millis(100), self.configuration_store.lock()).await {
             Ok(mut store) => { store.save_settings(&self.configuration.persistent).await.ok(); }
             Err(_) => log_warn!("Failed to acquire configuration_store lock for save (timeout)"),

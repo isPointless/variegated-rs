@@ -70,7 +70,10 @@ impl<T: FloatCore + core::default::Default> Limits<T> {
         Ok(limits)
     }
 
+    /// A `val` that is no number counts as zero. `min` and `max` would turn it into the upper
+    /// limit, which on a heater is full power.
     fn clamp(&self, val: T) -> T {
+        let val = if val.is_nan() { T::zero() } else { val };
         val.min(self.upper).max(self.lower)
     }
 
