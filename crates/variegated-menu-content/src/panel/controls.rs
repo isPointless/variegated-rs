@@ -27,7 +27,7 @@ use variegated_controller_types::{
 use variegated_shot_plan::{Edit, Editor, Field, Outcome};
 
 use super::front::{
-    hot_water_stop, stepped_zone, zone_position, zone_setting, ButtonShot, ClockEdit, Front,
+    hot_water_stop, stepped_zone, zone_position, zone_setting, ButtonShot, ClockEdit, Front, StoredStop,
     Message, PlanRows, WarningSet, NO_SCALE_MS, STORED_MS, TEACH_TIMEOUT_MS,
 };
 use super::layout::{PanelHold, PanelLayout, PanelMeaning, BACKFLUSH, POWER};
@@ -367,8 +367,13 @@ impl PanelHost {
     pub fn provide_plan(&mut self, routine: Option<&Routine>, now_ms: u64) {
         let Some(slot) = self.controls.plan_wanted.take() else { return };
         let Some(editor) = Editor::open(routine, slot as usize) else {
-            // Editing what can't be shown completely would damage it.
-            return self.set_notice(RefusalReason::MadeOnWeb, now_ms);
+            // Editing what can't be shown completely would damage it. Where it stops can be told.
+            return match routine.map(StoredStop::of) {
+                Some(stop @ StoredStop::At { .. }) => {
+                    self.set_front(Front::Stored { button: slot + 1, stop, on_web: true }, now_ms)
+                }
+                _ => self.set_notice(RefusalReason::MadeOnWeb, now_ms),
+            };
         };
         self.controls.editor = Some((slot, editor));
         self.show_plan(now_ms);
@@ -625,7 +630,7 @@ impl PanelHost {
                 _ => return vec![],
             }
         };
-        self.set_front(Front::Stored { button: button as u8 + 1, stop }, now_ms);
+        self.set_front(Front::Stored { button: button as u8 + 1, stop, on_web: false }, now_ms);
         vec![]
     }
 

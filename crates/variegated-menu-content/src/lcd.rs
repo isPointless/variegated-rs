@@ -433,7 +433,8 @@ impl Lcd<'_> {
             Front::None => return None,
             Front::Teach => LcdRows::text("TEACH", "Press 1-4 or 6"),
             Front::NoScale { .. } => LcdRows::text("NO SCALE", "START ANYWAY?"),
-            Front::Stored { button, stop } => stored(button, stop),
+            Front::Stored { stop, on_web: true, .. } => edit_on_web(stop),
+            Front::Stored { button, stop, .. } => stored(button, stop),
             Front::Plan { rows, .. } => self.plan(&rows),
             Front::Timezone { zone } => LcdRows::text("SET TIMEZONE", zone_text(zone)),
             Front::Clock(clock) => self.clock(&clock),
@@ -630,6 +631,18 @@ pub const fn refusal_text(refusal: RefusalReason) -> (&'static str, &'static str
 fn zone_text(zone: u8) -> &'static str {
     let name = PANEL_TIMEZONES.get(zone as usize).copied().unwrap_or_default();
     if name.len() <= COLUMNS { name } else { name.rsplit('/').next().unwrap_or(name) }
+}
+
+/// A shot that can't be edited here: at least where it stops, laid out like `STOP SHOT AT`.
+fn edit_on_web(stop: StoredStop) -> LcdRows {
+    let StoredStop::At { seconds, millilitres, grams } = stop else {
+        let (first, second) = refusal_text(RefusalReason::MadeOnWeb);
+        return LcdRows::text(first, second);
+    };
+    let value = |value: Option<u16>| value.map_or_else(|| String::from("--"), |value| format!("{value}"));
+    let seconds = format!("{}s", value(seconds));
+    let amounts = format!(" {seconds:<4}{:>4}ml{:>4}g", value(millilitres), value(grams));
+    LcdRows::text("EDIT ON WEB PAGE", &amounts)
 }
 
 fn stored(button: u8, stop: StoredStop) -> LcdRows {

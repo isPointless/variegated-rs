@@ -38,6 +38,8 @@ pub enum Front {
         button: u8,
         /// Where it stops.
         stop: StoredStop,
+        /// Shown because somebody wanted to edit it, which only the web page can.
+        on_web: bool,
     },
     /// A shot that stops on weight was asked for, and there is no scale.
     NoScale {
@@ -73,8 +75,19 @@ pub enum StoredStop {
         /// Grams.
         grams: Option<u16>,
     },
-    /// The shot was made on the web page and uses more than the panel can show.
+    /// The shot was made on the web page and has no stop that the panel can show.
     OnWeb,
+}
+
+impl StoredStop {
+    /// Where a stored shot stops, whether or not the panel can show the rest of it.
+    pub fn of(routine: &Routine) -> Self {
+        if let Some(plan) = ShotPlan::from_routine(routine) {
+            return plan.stop.into();
+        }
+        let stop = variegated_shot_plan::teach::stop_of(routine);
+        if stop.is_never() { StoredStop::OnWeb } else { stop.into() }
+    }
 }
 
 impl From<Until> for StoredStop {
@@ -261,8 +274,7 @@ impl ButtonShot {
         Self {
             prerequisites: routine.prerequisites.clone(),
             needs_scale: variegated_routine_prerequisites::ends_on_weight(routine),
-            stop: ShotPlan::from_routine(routine)
-                .map_or(StoredStop::OnWeb, |plan| plan.stop.into()),
+            stop: StoredStop::of(routine),
         }
     }
 }

@@ -231,7 +231,7 @@ fn hot_water() {
 #[test]
 fn stored_stops_and_the_missing_scale() {
     let stored = |button, stop| {
-        let front = Front::Stored { button, stop };
+        let front = Front::Stored { button, stop, on_web: false };
         on_panel(&machine(), PanelSnapshot { front, ..Default::default() })
     };
     let stop = StoredStop::At { seconds: None, millilitres: Some(40), grams: Some(36) };
@@ -395,4 +395,15 @@ fn a_display_with_its_own_shot_screen_only_gets_warnings_over_it() {
     let resting = machine();
     lcd.status = &resting;
     assert!(lcd.card().is_some());
+}
+
+#[test]
+fn a_shot_for_the_web_page_shows_where_it_stops() {
+    let at = |seconds, millilitres, grams| {
+        let stop = StoredStop::At { seconds, millilitres, grams };
+        let front = Front::Stored { button: 1, stop, on_web: true };
+        on_panel(&machine(), PanelSnapshot { front, ..Default::default() })
+    };
+    shows(at(None, Some(80), Some(36)), "EDIT ON WEB PAGE", " --s   80ml  36g");
+    shows(at(Some(120), Some(250), Some(250)), "EDIT ON WEB PAGE", " 120s 250ml 250g");
 }

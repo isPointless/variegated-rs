@@ -329,10 +329,10 @@ fn while_off_it_only_shows_what_is_stored() {
     bench.open_teach();
     bench.press(1);
     let stop = StoredStop::At { seconds: None, millilitres: Some(40), grams: None };
-    assert_eq!(bench.host.front(), Front::Stored { button: 1, stop });
+    assert_eq!(bench.host.front(), Front::Stored { button: 1, stop, on_web: false });
     bench.press(6);
     let stop = StoredStop::At { seconds: Some(12), millilitres: None, grams: None };
-    assert_eq!(bench.host.front(), Front::Stored { button: 6, stop });
+    assert_eq!(bench.host.front(), Front::Stored { button: 6, stop, on_web: false });
     assert!(bench.sent().is_empty());
     bench.wait(5_100);
     assert_eq!(bench.host.front(), Front::Teach);
@@ -505,4 +505,26 @@ fn a_message_shows_news_and_not_what_was_already_so() {
     assert_eq!(bench.host.snapshot().message, None);
     bench.status(&status);
     assert_eq!(bench.host.snapshot().message, Some(Message::ScaleConnected));
+}
+
+#[test]
+fn a_shot_that_only_the_web_page_can_edit_still_shows_where_it_stops() {
+    use variegated_controller_types::RoutineCommand;
+    let mut plan = ShotPlan::default_for(0);
+    plan.stop = Until { seconds: None, millilitres: Some(80), grams: Some(36) };
+    let mut routine = plan.to_routine("Web");
+    // Taring is something the plan screens don't have.
+    routine.steps[0].entry_command.insert(0, RoutineCommand::TareGroupScale(0));
+
+    let mut bench = Bench::new(&on());
+    bench.open_teach();
+    bench.down(&[1], 700);
+    let now = bench.now;
+    bench.host.provide_plan(Some(&routine), now);
+    bench.wait(100);
+    let stop = StoredStop::At { seconds: None, millilitres: Some(80), grams: Some(36) };
+    assert_eq!(bench.host.front(), Front::Stored { button: 1, stop, on_web: true });
+    bench.wait(5_100);
+    assert_eq!(bench.host.front(), Front::Teach);
+    assert!(bench.host.take_plan_to_save().is_none());
 }

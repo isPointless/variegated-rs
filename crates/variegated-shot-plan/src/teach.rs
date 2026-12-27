@@ -100,6 +100,45 @@ pub fn with_stop(routine: &Routine, stop: Until) -> Option<Routine> {
     Some(taught)
 }
 
+/// Where the whole shot stops, as far as that is a time, ml or weight since its start. Also for a
+/// shot the panel can't show the rest of.
+///
+/// A parameter counts with its usual value. One that is calculated from others is left out, and so
+/// is a step's own time: that says nothing about how long the shot takes.
+pub fn stop_of(routine: &Routine) -> Until {
+    let mut stop = Until::default();
+    let Some(brewing) = brewing_steps(routine) else { return stop };
+    let value = |value: &ParameterValue| {
+        let value = match value {
+            ParameterValue::Static(value) => *value,
+            ParameterValue::Parameter(wanted) => {
+                routine.parameters.iter().find(|p| p.index == *wanted)?.default
+            }
+            ParameterValue::DerivedParameter(_) => return None,
+        };
+        Some((value + 0.5) as u16)
+    };
+    // The last step first: that is where a shot normally ends.
+    for index in brewing.clone().rev() {
+        for exit in routine.steps[index].exits.iter().filter(|e| is_stop(e, index, brewing.end)) {
+            match &exit.condition {
+                RoutineExitCondition::AfterDurationRelativeToStart(seconds) => {
+                    stop.seconds = stop.seconds.or(value(seconds))
+                }
+                RoutineExitCondition::StateConditionMet(StateCondition::OutputWeightAbove(_, grams)) => {
+                    stop.grams = stop.grams.or(value(grams))
+                }
+                RoutineExitCondition::StateConditionMet(
+                    StateCondition::InputVolumeAboveRelativeToStart(_, millilitres)
+                    | StateCondition::InputVolumeAboveWithoutScale(_, millilitres),
+                ) => stop.millilitres = stop.millilitres.or(value(millilitres)),
+                _ => {}
+            }
+        }
+    }
+    stop
+}
+
 /// Whether `exit` of step `index` is one that teaching replaces.
 fn is_stop(exit: &RoutineExit, index: usize, end: usize) -> bool {
     let leaves = match exit.then {
@@ -206,7 +245,9 @@ mod tests {
     #[test]
     fn a_taught_web_shot_keeps_everything_but_its_stop() {
         let web = web_shot();
+        assert_eq!(stop_of(&web), Until { grams: Some(36), ..Until::default() }, "the parameter's");
         let taught = with_stop(&web, TAUGHT).unwrap();
+        assert_eq!(stop_of(&taught), TAUGHT);
         assert_eq!(taught.name, "Turbo");
         assert_eq!(taught.parameters[0].default, 38.0);
         for (index, own) in [(1, &web.steps[1].exits[1..]), (2, &web.steps[2].exits[1..2])] {
