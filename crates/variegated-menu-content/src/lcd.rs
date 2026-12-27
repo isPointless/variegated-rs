@@ -29,7 +29,7 @@ use variegated_controller_types::{
     PANEL_TIMEZONES,
 };
 use variegated_machine_menu::{editor_rows, list_rows, time_editor_rows, UnitStyle, COLUMNS};
-use variegated_shot_plan::{ShotPlan, Until};
+use variegated_shot_plan::{teach, ShotPlan, Until};
 
 use crate::panel::front::{ClockEdit, ClockField, PlanRows, StoredStop};
 use crate::panel::{shot_summary_showing, Front, Message, PanelSnapshot};
@@ -128,7 +128,13 @@ impl ShotOutline {
     pub fn of(routine: &Routine) -> Self {
         Self {
             steps: routine.steps().len(),
-            stop: ShotPlan::from_routine(routine).map(|plan| plan.stop).unwrap_or_default(),
+            stop: match ShotPlan::from_routine(routine) {
+                Some(plan) => plan.stop,
+                // From the web page, and more than the panel can show. Its stop can be read all
+                // the same, unless it may have been given another one for just this run.
+                None if routine.parameters.is_empty() => teach::stop_of(routine),
+                None => Until::default(),
+            },
         }
     }
 }
@@ -481,10 +487,13 @@ impl Lcd<'_> {
             Message::ScaleConnected => LcdRows::text("SCALE CONNECTED", &self.scale_name()),
             Message::Taught => {
                 let result = self.status.operation.last_teach?;
+                let seconds = format!("{}s", result.seconds);
                 if !result.saved {
-                    return Some(LcdRows::text("NOT SAVED", ""));
+                    // The coffee is there all the same, so say what became of it.
+                    let rows = LcdRows::text("NOT SAVED", &amount(result.millilitres, "ml"));
+                    return Some(rows.right(0, &seconds).right(1, &amount(result.grams, "g")));
                 }
-                let rows = LcdRows::text("SAVED", "").right(0, &format!("{}s", result.seconds));
+                let rows = LcdRows::text("SAVED", "").right(0, &seconds);
                 match result.target {
                     TeachTarget::HotWater => rows,
                     TeachTarget::Button(_) => rows

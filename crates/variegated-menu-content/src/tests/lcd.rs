@@ -7,11 +7,11 @@ use chrono::{NaiveDate, Weekday};
 use variegated_buttons::ButtonSet;
 use variegated_controller_types::{
     BoilerStatus, BrewStatus, CommsStatus, DutyCycle, GroupBrewControlMode, GroupStatus,
-    HexadecimalDutyCycle, HotWaterStatus, ImprovState, MachineMode, NextStart, PreviousBrewInfo,
-    ProcedureStatus, PumpOutput, RoutineExecutionStatus, RoutineIndex, ScaleStatus, StartupQuestion,
+    HexadecimalDutyCycle, HotWaterStatus, ImprovState, MachineMode, NextStart, ParameterValue,
+    PreviousBrewInfo, ProcedureStatus, PumpOutput, RoutineCommand, RoutineExecutionStatus, RoutineIndex, RoutineParameter, ScaleStatus, StartupQuestion,
     Status, TeachResult, TeachTarget, Warning, WaterTapStatus,
 };
-use variegated_shot_plan::{Editor, Until};
+use variegated_shot_plan::{Editor, ShotPlan, Until};
 
 use super::fixtures::{full_context, shapes};
 use crate::lcd::{refusal_text, warning_text, Lcd, LcdRows, ShotOutline};
@@ -149,6 +149,29 @@ fn a_press_shows_what_was_asked_for_and_then_what_is() {
 }
 
 #[test]
+fn a_shot_the_panel_cannot_show_still_has_its_stop() {
+    let stop = Until { millilitres: Some(80), grams: Some(36), ..Until::default() };
+    let mut plan = ShotPlan::default_for(0);
+    plan.stop = stop;
+    let mut routine = plan.to_routine("Web");
+    assert_eq!(ShotOutline::of(&routine).stop, stop);
+
+    routine.steps[0].entry_command.push(RoutineCommand::SetBoilerTemperature(0, ParameterValue::Static(94.0)));
+    assert!(ShotPlan::from_routine(&routine).is_none());
+    assert_eq!(ShotOutline::of(&routine).stop, stop);
+
+    // Asked for at the start of each run, so what was stored may not be what runs.
+    routine.parameters.push(RoutineParameter {
+        name: "Yield".into(),
+        index: 0,
+        default: 36.0,
+        unit: None,
+        linked_attribute: None,
+    });
+    assert_eq!(ShotOutline::of(&routine).stop, Until::default());
+}
+
+#[test]
 fn a_stored_shot_counts_towards_its_stop() {
     use GroupBrewControlMode::{FixedDutyCycle, GroupFlowRate, Pressure};
     let panel = PanelSnapshot::default();
@@ -212,7 +235,10 @@ fn teaching() {
     status.operation.last_teach = Some(result);
     shows(on_panel(&status, taught), "SAVED  38ml  27s", "4/4          20g");
     status.operation.last_teach = Some(TeachResult { saved: false, ..result });
-    shows(on_panel(&status, taught), "NOT SAVED", "");
+    shows(on_panel(&status, taught), "NOT SAVED    27s", "38ml         20g");
+    // The scale dropped out on the way.
+    status.operation.last_teach = Some(TeachResult { saved: false, grams: None, ..result });
+    shows(on_panel(&status, taught), "NOT SAVED    27s", "38ml");
     status.operation.last_teach =
         Some(TeachResult { target: TeachTarget::HotWater, seconds: 12, ..result });
     shows(on_panel(&status, taught), "SAVED        12s", "");

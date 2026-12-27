@@ -18,6 +18,7 @@ use variegated_controller_types::{
     StartupQuestion, TeachResult, TeachTarget, MAX_HOT_WATER_SECONDS,
 };
 use crate::command::shot::RefusalReason;
+use crate::cup::LEAST_WEIGHT_G;
 use crate::routine_prerequisites::has_volume_backup;
 use variegated_hal::gpio::coordinated_dual_heating_element::HeaterLine;
 use variegated_hal::Supervision;
@@ -25,8 +26,6 @@ use variegated_shot_plan::{button_shot_name, teach, ShotPlan, Until};
 
 /// How often the next planned start is looked up. It changes by the minute at most.
 const NEXT_START_MS: u64 = 5_000;
-/// Less than this on the scale is a drop or a draught, not a shot.
-const LEAST_WEIGHT_G: f32 = 1.0;
 
 /// What this machine connects to the on-machine controls.
 pub struct OperatorWiring {
@@ -154,7 +153,7 @@ impl<
         }
     }
 
-    /// Whether the running shot looks at the scale: to end, or to hold its flow.
+    /// Whether the running shot looks at the scale: to end, to hold its flow, or to be taught.
     fn shot_uses_scale(&self) -> bool {
         let control = &self.configuration.ephemeral.group_brew_control_state;
         let flow = matches!(
@@ -162,6 +161,7 @@ impl<
             GroupBrewControlMode::OutputFlowRate | GroupBrewControlMode::OutputFlowRateCurve
         ) || control.limit == GroupBrewLimitMode::MaxOutputFlowRate;
         self.group_brewing && flow
+            || self.teaching.is_some()
             || self.current_routine.as_ref().is_some_and(|routine| routine.final_weight().is_some())
     }
 
@@ -470,15 +470,22 @@ impl<
             .zip(self.brew_start_input_volume)
             .map(|(now, start)| whole(now - start))
             .filter(|ml| *ml > 0);
+        // A scale that dropped out leaves its last weight standing, or none, so there is nothing
+        // to teach from: the coffee is fine, the button keeps its old stop. A teach that started
+        // without a scale goes by ml from the start, also when one connects halfway: what that
+        // one had on it before is anybody's guess.
+        let without_scale = self.operator.shot_without_scale();
+        let scale_dropped = self.operator.shot_lost_scale()
+            || !without_scale && self.scale_connected() == Some(false);
         let grams = self
             .group
             .get_output_weight()
-            .filter(|_| self.situation.scale_connected != Some(false))
+            .filter(|_| !without_scale && !scale_dropped)
             .filter(|grams| *grams >= LEAST_WEIGHT_G)
             .map(whole);
         // Without ml there is nothing to fall back on when the scale isn't there.
         let stop = Until { seconds: None, millilitres, grams };
-        let taught = teach::with_stop(&routine, stop).filter(|_| good && millilitres.is_some());
+        let taught = teach::with_stop(&routine, stop).filter(|_| good && !scale_dropped && millilitres.is_some());
         let saved = match taught {
             Some(taught) => {
                 command::stores::update_routine(self.routine_repository, button_routine(slot), taught).await

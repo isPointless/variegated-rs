@@ -61,7 +61,7 @@ pub struct Situation {
     pub scale_connected: Option<bool>,
     /// How long ago it last sent a weight.
     pub scale_silent_ms: Option<u64>,
-    /// The running shot looks at the scale: to end, or to hold its flow.
+    /// The running shot looks at the scale: to end, to hold its flow, or to be taught.
     pub shot_uses_scale: bool,
 
     /// What runs from the service menu.
@@ -218,6 +218,11 @@ impl Operator {
     /// The running shot does without a scale.
     pub fn shot_without_scale(&self) -> bool {
         self.shot.is_some_and(|shot| shot.without_scale)
+    }
+
+    /// The running shot had a scale when it started, and has lost it.
+    pub fn shot_lost_scale(&self) -> bool {
+        self.shot.is_some_and(|shot| shot.lost_scale)
     }
 
     pub fn procedure_running(&self) -> bool {
@@ -755,6 +760,15 @@ mod tests {
         // A broken connection is certain, so that is acted on at once.
         let gone = Situation { now: 5_000, scale_connected: Some(false), ..silent };
         assert!(quiet.tick(&gone).scale_lost);
+        assert!(quiet.shot_lost_scale() && quiet.shot_without_scale());
+
+        // One that was never there can't be lost, also when it comes and goes during the shot.
+        // That is what lets a teach without a scale be saved, and one that lost its scale not.
+        let mut without = operator();
+        without.shot_started(true);
+        assert!(!run(&mut without, 0, 5_000, weighing).scale_lost);
+        assert!(!without.tick(&gone).scale_lost);
+        assert!(without.shot_without_scale() && !without.shot_lost_scale());
     }
 
     #[test]

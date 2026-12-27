@@ -8,7 +8,7 @@
 //! weight, and gets this one.
 
 /// Less than this is a drop or a draught, not coffee.
-const LEAST_WEIGHT_G: f32 = 1.0;
+pub(crate) const LEAST_WEIGHT_G: f32 = 1.0;
 
 /// See the module documentation. Everything counts from the start of the shot.
 #[derive(Clone, Copy, Debug, Default)]

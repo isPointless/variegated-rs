@@ -24,7 +24,7 @@
 //!
 //! # Time
 //!
-//! The host takes milliseconds as a `u64`, so they can be host-tested; this
+//! The host takes milliseconds as a `u64`, so it can be host-tested; this
 //! task converts with `Instant::now().as_millis()` at the boundary. The displays compare a
 //! notice's deadline against the same clock.
 

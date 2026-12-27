@@ -183,8 +183,6 @@ where
     )
 }
 
-// See `RoutineRepository` in `routine.rs`: one executor, one core, so the `Send` bound the
-// lint wants to make available would never be asked for.
 /// Erase every range this module knows of: settings, routines and schedules.
 ///
 /// Returns the flash still locked. What is in RAM is now all there is, so the caller restarts,
@@ -207,6 +205,8 @@ pub async fn erase_everything<M: RawMutex, T: MultiwriteNorFlash>(
     guard
 }
 
+// See `RoutineRepository` in `routine.rs`: one executor, one core, so the `Send` bound the
+// lint wants to make available would never be asked for.
 #[allow(async_fn_in_trait)]
 pub trait SettingsStorage<SettingsT: Default> {
     async fn load_settings(&mut self) -> Result<SettingsT, &'static str>;

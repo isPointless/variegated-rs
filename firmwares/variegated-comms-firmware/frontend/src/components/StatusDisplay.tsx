@@ -31,7 +31,7 @@ const WARNINGS: Record<Warning['type'], string> = {
   OverPressure: 'The pressure got too high, so the pump was stopped.',
   NoPressure: 'The group stayed shut, because there was no water pressure behind it.',
   NotFilled: 'The coffee boiler may not be full, so it does not heat. Run First start on the machine.',
-  ScaleLost: 'The scale disconnected during the shot. The shot goes on by volume.',
+  ScaleLost: 'The scale disconnected during the shot. The shot goes on without it.',
   HeatDisabled: 'The heaters are disabled in the settings.',
   LevelProbeBad: 'The level probe of the steam boiler kept reading wet while it was emptied.',
 };
