@@ -180,6 +180,7 @@ pub fn rows(menu: MenuId, data: &MenuData, profile: &MenuProfile) -> RowSet {
         | MenuId::EditBrewTemperature
         | MenuId::EditSteamTemperature
         | MenuId::EditBrewTarget
+        | MenuId::EditTeaPump
         | MenuId::EditPanelOriginX
         | MenuId::EditPanelOriginY
         | MenuId::EditScheduleTime(_)

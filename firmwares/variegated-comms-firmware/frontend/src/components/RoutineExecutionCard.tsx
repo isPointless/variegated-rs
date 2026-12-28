@@ -235,7 +235,22 @@ const RoutineExecutionCardComponent = ({ execution: executionProp, routines, sta
           currentVal = (boilerStatus?.pressure ?? 0).toFixed(2);
           targetVal = value.toFixed(2);
           unit = 'bar';
-        } else if (stateCondition.type === 'GroupPressureAbove' || stateCondition.type === 'GroupPressureBelow') {
+        } else if (
+          stateCondition.type === 'GroupInputFlowRateAbove' ||
+          stateCondition.type === 'GroupInputFlowRateBelow' ||
+          stateCondition.type === 'GroupInputFlowRateFallsBelow'
+        ) {
+          const [groupIdx, targetValue] = stateCondition.value;
+          const groupKey = Array.from(status.group_statuses.keys())[groupIdx];
+          label = exit.description || 'Input Flow';
+          currentVal = (status.group_statuses.get(groupKey)?.input_flow_rate ?? 0).toFixed(1);
+          targetVal = (targetValue.type === 'Static' ? targetValue.value : 0).toFixed(1);
+          unit = 'mL/s';
+        } else if (
+          stateCondition.type === 'GroupPressureAbove' ||
+          stateCondition.type === 'GroupPressureBelow' ||
+          stateCondition.type === 'GroupPressureFallsBelow'
+        ) {
           const [groupIdx, targetValue] = stateCondition.value;
           const value = targetValue.type === 'Static' ? targetValue.value : 0;
           const groupKey = Array.from(status.group_statuses.keys())[groupIdx];

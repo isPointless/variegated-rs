@@ -1,5 +1,6 @@
-import { Alert, Badge, Reading, ReadingGroup, tokens } from '@variegated-coffee/ui';
-import { Configuration } from '../schemas/schemas';
+import { useState } from 'preact/hooks';
+import { Alert, Field, Reading, ReadingGroup, Select, tokens } from '@variegated-coffee/ui';
+import { Configuration, WaterDispersalPumpStrategy } from '../schemas/schemas';
 import {
   ConfigurationSection,
   EntityDetailHeader,
@@ -8,6 +9,7 @@ import {
   optionalValue,
 } from './ConfigurationSection';
 import { useMachine } from '../contexts/MachineContext';
+import { getWebSocketService } from '../services/websocket';
 
 interface WaterTapConfigurationDetailProps {
   entityKey: number;
@@ -16,6 +18,9 @@ interface WaterTapConfigurationDetailProps {
   onNavigateToParameter: (category: string) => void;
 }
 
+/** The same steps as TEA + PUMP on the machine. Slower than 10% the pump may not turn. */
+const PUMP_SPEEDS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
 export const WaterTapConfigurationDetail = ({
   entityKey,
   name,
@@ -23,18 +28,36 @@ export const WaterTapConfigurationDetail = ({
   onNavigateToParameter
 }: WaterTapConfigurationDetailProps) => {
   const { getTankName } = useMachine();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const tapConfig = configuration.water_tap_configurations.get(entityKey);
 
   if (!tapConfig) {
     return <Alert role="warn">No configuration for this water tap.</Alert>;
   }
 
-  const formatPumpStrategy = (strategyType: string) => {
-    const strategies: Record<string, string> = {
-      AlwaysPump: 'Always pump',
-      NoPump: 'No pump (gravity fed)'
-    };
-    return strategies[strategyType] || strategyType;
+  const speed = tapConfig.pump_strategy.type === 'AlwaysPump' ? tapConfig.pump_strategy.value : 0;
+  const speeds = speed === 0 || PUMP_SPEEDS.includes(speed)
+    ? PUMP_SPEEDS
+    : [...PUMP_SPEEDS, speed].sort((a, b) => a - b);
+
+  const setSpeed = async (percent: number) => {
+    const strategy: WaterDispersalPumpStrategy =
+      percent === 0 ? { type: 'NoPump' } : { type: 'AlwaysPump', value: percent };
+    setSaving(true);
+    setError(null);
+    try {
+      const ws = getWebSocketService();
+      if (!ws) throw new Error('Not connected to the machine');
+      await ws.sendCommandAwaitingAck({
+        type: 'SetWaterDispersalPumpStrategy',
+        value: [entityKey, strategy],
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const { temperature_target, flow_rate_limit, max_dispense_time_seconds } = tapConfig;
@@ -44,14 +67,27 @@ export const WaterTapConfigurationDetail = ({
       <EntityDetailHeader name={name} index={entityKey} />
 
       <ConfigurationSection title="Basic settings">
+        <div style={{ marginBottom: tokens.space.md }}>
+          <Field
+            label="Pump speed for hot water"
+            help="Off: hot water runs on the pressure of the steam boiler alone. Saved right away."
+          >
+            {(control) => (
+              <Select
+                {...control}
+                value={String(speed)}
+                disabled={saving}
+                onChange={(value) => void setSpeed(Number(value))}
+                options={[
+                  { value: '0', label: 'Off' },
+                  ...speeds.map((percent) => ({ value: String(percent), label: `${percent}%` })),
+                ]}
+              />
+            )}
+          </Field>
+          {error && <Alert role="danger">{error}</Alert>}
+        </div>
         <ReadingGroup>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: tokens.space.sm }}>
-            <span style={{ fontSize: '0.9rem', color: tokens.color.inkMuted }}>Pump strategy</span>
-            {/* Role-less: which strategy a tap uses is a configuration choice, not a
-                status. It was a filled blue pill, which read as "this one is active". */}
-            <Badge>{formatPumpStrategy(tapConfig.pump_strategy.type)}</Badge>
-          </div>
-
           <Reading
             label="Supply tank"
             value={

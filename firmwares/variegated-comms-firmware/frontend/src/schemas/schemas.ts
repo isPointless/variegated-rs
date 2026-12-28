@@ -793,7 +793,9 @@ export const StateConditionSchema = enumType('StateCondition', {
   ExtractedSolidsBelow: tupleVariant('ExtractedSolidsBelow', u8(), ParameterValueSchema),
   ShotStateReached: tupleVariant('ShotStateReached', u8(), ShotStateSchema),
   InputVolumeAboveWithoutScale: tupleVariant('InputVolumeAboveWithoutScale', u8(), ParameterValueSchema),
-  InputVolumeAboveInStep: tupleVariant('InputVolumeAboveInStep', u8(), ParameterValueSchema)
+  InputVolumeAboveInStep: tupleVariant('InputVolumeAboveInStep', u8(), ParameterValueSchema),
+  GroupInputFlowRateFallsBelow: tupleVariant('GroupInputFlowRateFallsBelow', u8(), ParameterValueSchema),
+  GroupPressureFallsBelow: tupleVariant('GroupPressureFallsBelow', u8(), ParameterValueSchema)
 });
 
 export const SteamWandDefinitionSchema = struct({

@@ -532,7 +532,7 @@ impl Default for DualBoilerSingleGroupPersistentConfiguration {
                 supply_tank_index: Some(0),
             },
             water_tap: WaterTapConfiguration {
-                pump_strategy: WaterDispersalPumpStrategy::AlwaysPump(DutyCycleType::FULL),
+                pump_strategy: WaterDispersalPumpStrategy::AlwaysPump(DutyCycleType::new(50)),
                 temperature_target: None,
                 max_dispense_time_seconds: None,
                 flow_rate_limit: None,

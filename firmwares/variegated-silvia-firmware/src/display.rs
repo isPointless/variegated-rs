@@ -1077,13 +1077,15 @@ impl DisplayController {
             StateCondition::GroupInputFlowRateAbove(_, _) => {
                 "Waiting for flow".into()
             }
-            StateCondition::GroupInputFlowRateBelow(_, _) => {
+            StateCondition::GroupInputFlowRateBelow(_, _)
+            | StateCondition::GroupInputFlowRateFallsBelow(_, _) => {
                 "Waiting for flow".into()
             }
             StateCondition::GroupPressureAbove(_, _) => {
                 "Waiting for pressure".into()
             }
-            StateCondition::GroupPressureBelow(_, _) => {
+            StateCondition::GroupPressureBelow(_, _)
+            | StateCondition::GroupPressureFallsBelow(_, _) => {
                 "Waiting for pressure".into()
             }
             StateCondition::WaterTapFlowRateAbove(_, _) => "Waiting for flow".into(),

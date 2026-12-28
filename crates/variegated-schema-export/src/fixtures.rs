@@ -891,21 +891,22 @@ fn operations() -> Vec<Operation> {
 /// takes its own shots apart by their exact shape, and one that came back different would be
 /// "made on the web" from then on.
 fn machine_shots() -> Vec<Routine> {
-    use variegated_shot_plan::{button_shot_name, Over, PlanStep, Ramp, ShotPlan, Target, Until};
+    use variegated_shot_plan::{button_shot_name, Over, PlanStep, Ramp, ShotPlan, Target, Until, When};
 
     let until = |seconds, millilitres, grams| Until { seconds, millilitres, grams };
-    // One of everything the plan screens can make: each target, both kinds of ramp, with and without an end of its own, a limit on
-    // either side, and steps that end on time, ml, weight, and a later step's ml.
+    // One of everything the plan screens can make: each target, both kinds of ramp, with and without
+    // an end of its own, a limit on either side, and steps that end on time, ml, weight, flow,
+    // pressure, and a later step's ml.
     let everything = ShotPlan {
         stop: until(Some(45), Some(60), Some(36)),
         steps: [
-            PlanStep { target: Target::Flow, value: 35, ramp: None, limit: Some(30), until: until(None, Some(12), None) },
-            PlanStep { target: Target::Duty, value: 0, ramp: None, limit: None, until: until(Some(10), None, None) },
-            PlanStep { target: Target::Pressure, value: 20, ramp: Some(Ramp { to: 90, over: Over::Seconds(8) }), limit: Some(40), until: Until::default() },
-            PlanStep { target: Target::Pressure, value: 90, ramp: None, limit: None, until: until(None, Some(40), Some(20)) },
-            PlanStep { target: Target::Flow, value: 25, ramp: Some(Ramp { to: 15, over: Over::Millilitres(12) }), limit: Some(90), until: Until::default() },
-            PlanStep { target: Target::Duty, value: 90, ramp: Some(Ramp { to: 60, over: Over::Seconds(5) }), limit: None, until: until(Some(9), Some(55), None) },
-            PlanStep { target: Target::Pressure, value: 60, ramp: None, limit: Some(20), until: Until::default() },
+            PlanStep { limit: Some(30), until: until(None, Some(12), None), ..PlanStep::holding(Target::Flow, 35) },
+            PlanStep { until: until(Some(10), None, None), flow: Some(When::Below(10)), ..PlanStep::holding(Target::Duty, 0) },
+            PlanStep { ramp: Some(Ramp { to: 90, over: Over::Seconds(8) }), limit: Some(40), ..PlanStep::holding(Target::Pressure, 20) },
+            PlanStep { until: until(None, Some(40), Some(20)), pressure: Some(When::Above(95)), ..PlanStep::holding(Target::Pressure, 90) },
+            PlanStep { ramp: Some(Ramp { to: 15, over: Over::Millilitres(12) }), limit: Some(90), ..PlanStep::holding(Target::Flow, 25) },
+            PlanStep { ramp: Some(Ramp { to: 60, over: Over::Seconds(5) }), until: until(Some(9), Some(55), None), flow: Some(When::Above(35)), pressure: Some(When::Below(40)), ..PlanStep::holding(Target::Duty, 90) },
+            PlanStep { limit: Some(20), ..PlanStep::holding(Target::Pressure, 60) },
         ]
         .into_iter()
         .collect(),

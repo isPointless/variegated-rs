@@ -32,7 +32,7 @@ use variegated_controller_types::panel::{PanelDataPoints, PanelOrigin};
 use variegated_controller_types::routines::core::Routine;
 use variegated_controller_types::routines::parameters::{ParameterUnit, RoutineParameter};
 use variegated_controller_types::{
-    BoilerIndex, BrewActions, DutyCycle, GroupBrewControlMode, HeatWithoutTank, ImprovState,
+    BoilerIndex, BrewActions, GroupBrewControlMode, HeatWithoutTank, ImprovState,
     MachineCommand, MachineMode, Operation, OperatorSetting, OperatorSettings, PanelLight, Procedure,
     RoutineIndex, ServiceAction, Status, TemperatureType, WaterDispersalPumpStrategy, WaterLevelType,
 };
@@ -112,6 +112,8 @@ pub enum MenuId {
     /// One frame for pressure, flow and duty rather than three, because the mode decides
     /// which quantity exists -- see [`MenuItemKind::BrewTarget`].
     EditBrewTarget,
+    /// Editing how fast the pump runs for hot water.
+    EditTeaPump,
     /// Trimming where the panel's content sits inside the bezel, horizontally.
     ///
     /// Two frames rather than one two-field editor: the time editor spends button 3 on
@@ -199,6 +201,7 @@ impl MenuId {
             | MenuId::EditBrewTemperature
             | MenuId::EditSteamTemperature
             | MenuId::EditBrewTarget
+            | MenuId::EditTeaPump
             | MenuId::EditPanelOriginX
             | MenuId::EditPanelOriginY => MenuKind::NumberEditor,
             MenuId::EditScheduleTime(_) => MenuKind::TimeEditor,
@@ -378,7 +381,7 @@ pub enum MenuItemKind {
     BoilerGuard,
     /// Opens the reset question. Refused unless the machine is off.
     OpenReset,
-    /// Toggles whether hot water runs with the pump, or on steam pressure alone.
+    /// Edits how fast the pump runs for hot water. At 0% it runs on steam pressure alone.
     TeaPump,
     /// Toggles whether the steam boiler may refill while hot water runs.
     TeaFill,
@@ -1094,6 +1097,7 @@ pub fn title<'a>(menu: MenuId, data: &MenuData<'a>) -> &'a str {
         // and threading one in for this alone would change three call sites -- the editor is
         // seeded from the row, so if it is open at all the mode had a target when it opened.
         MenuId::EditBrewTarget => "Brew target",
+        MenuId::EditTeaPump => "Tea + pump",
         // The row's own label, unchanged: while this editor is open the panel is drawn at the
         // value being dialled, so the title is one of the things moving. Naming the axis is
         // what says which of the two is moving it.
@@ -1157,6 +1161,7 @@ pub fn editor_unit(menu: MenuId, data: &MenuData) -> Option<ParameterUnit> {
         // this function has no `MenuContext`, and both sides build that struct from the same
         // config projection, so they cannot disagree about it.
         MenuId::EditBrewTarget => data.brew_target_unit,
+        MenuId::EditTeaPump => Some(ParameterUnit::Percent),
         MenuId::EditParameter { position, .. } => data
             .routine
             .and_then(|r| r.parameters().get(position as usize))
@@ -1222,8 +1227,8 @@ pub struct MenuConfig {
     pub finish_run_on_empty: Option<bool>,
     /// The settings of the on-machine controls. `None` until the first `Configuration`.
     pub operator: Option<OperatorSettings>,
-    /// Whether hot water runs with the pump. `None` until the first `Configuration`.
-    pub tea_pump: Option<bool>,
+    /// Pump speed for hot water in percent, 0 for no pump. `None` until the first `Configuration`.
+    pub tea_pump: Option<u8>,
     /// Whether the boilers take turns heating. `None` until the first `Configuration`.
     pub one_heater: Option<bool>,
 }
@@ -1266,7 +1271,10 @@ impl MenuConfig {
             tea_pump: configuration
                 .water_tap_configurations
                 .get(&WATER_TAP)
-                .map(|tap| tap.pump_strategy != WaterDispersalPumpStrategy::NoPump),
+                .map(|tap| match tap.pump_strategy {
+                    WaterDispersalPumpStrategy::NoPump => 0,
+                    WaterDispersalPumpStrategy::AlwaysPump(duty) => duty.value(),
+                }),
             one_heater: Some(configuration.machine_config.heating_element_interlock),
         }
     }
@@ -1529,7 +1537,10 @@ fn operator_value(kind: MenuItemKind, config: &MenuConfig) -> Option<MenuValue> 
     let settings = config.operator;
     match kind {
         MenuItemKind::OneHeater => config.one_heater.map(on_off),
-        MenuItemKind::TeaPump => config.tea_pump.map(on_off),
+        MenuItemKind::TeaPump => config.tea_pump.map(|percent| match percent {
+            0 => on_off(false),
+            _ => MenuValue::Number { value: percent as f32, unit: Some(ParameterUnit::Percent) },
+        }),
         MenuItemKind::LightsOff => settings.map(|s| light(s.light_when_off)),
         MenuItemKind::LightsHeating => settings.map(|s| light(s.light_when_heating)),
         MenuItemKind::LightsHot => settings.map(|s| light(s.light_when_hot)),
@@ -1553,18 +1564,6 @@ fn operator_command(kind: MenuItemKind, config: &MenuConfig) -> Option<MachineCo
     match kind {
         MenuItemKind::OneHeater => {
             return config.one_heater.map(|on| MachineCommand::SetHeatingElementInterlock(!on));
-        }
-        MenuItemKind::TeaPump => {
-            return config.tea_pump.map(|on| {
-                MachineCommand::SetWaterDispersalPumpStrategy(
-                    WATER_TAP,
-                    if on {
-                        WaterDispersalPumpStrategy::NoPump
-                    } else {
-                        WaterDispersalPumpStrategy::AlwaysPump(DutyCycle::FULL)
-                    },
-                )
-            });
         }
         _ => {}
     }
@@ -2251,11 +2250,17 @@ pub fn activate(row: &MenuRow, ctx: &MenuContext) -> MenuActivation {
             | MenuItemKind::LightsHot
             | MenuItemKind::OneHeater
             | MenuItemKind::BoilerGuard
-            | MenuItemKind::TeaPump
             | MenuItemKind::TeaFill
             | MenuItemKind::HeatNoTank
             | MenuItemKind::DisableHeat => operator_command(item.kind, &ctx.config)
                 .map_or(MenuActivation::Refuse, MenuActivation::Command),
+            MenuItemKind::TeaPump => match ctx.config.tea_pump {
+                Some(percent) => MenuActivation::Edit {
+                    menu: MenuId::EditTeaPump,
+                    value: Adjustable::new(percent as f32, 0.0, 100.0, TEA_PUMP_STEP),
+                },
+                None => MenuActivation::Refuse,
+            },
             MenuItemKind::Exit => MenuActivation::Pop,
         },
 
@@ -2468,6 +2473,18 @@ pub fn confirm_editor(menu: MenuId, value: f32, config: &MenuConfig) -> Option<M
             }
             Some(MachineCommand::SetGroupBrewControlTargetValues(GROUP, update))
         }
+        MenuId::EditTeaPump => {
+            let duty = variegated_machine_menu::duty_cycle_from_editor(value);
+            Some(MachineCommand::SetWaterDispersalPumpStrategy(
+                WATER_TAP,
+                // Slower than one step the pump may not even turn, so that is off too.
+                if value < TEA_PUMP_STEP {
+                    WaterDispersalPumpStrategy::NoPump
+                } else {
+                    WaterDispersalPumpStrategy::AlwaysPump(duty)
+                },
+            ))
+        }
         // A routine parameter's value never leaves the button task until the routine runs.
         MenuId::EditParameter { .. } => None,
         // **Committed by the button task, not here.** The panel's trim is one machine's
@@ -2505,6 +2522,9 @@ pub fn confirm_editor(menu: MenuId, value: f32, config: &MenuConfig) -> Option<M
         | MenuId::ButtonTest => None,
     }
 }
+
+/// How much one press changes the pump speed for hot water, in percent.
+const TEA_PUMP_STEP: f32 = 10.0;
 
 /// An editor for one axis of the panel's trim.
 ///

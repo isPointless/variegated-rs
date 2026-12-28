@@ -31,7 +31,10 @@ pub const HIGH_PRESSURE_BAR: f32 = 3.0;
 /// How long the pump may take to reach [`MIN_RPM`] once the group is already open.
 pub const SPIN_UP_MS: u64 = 1_000;
 /// How long the group may wait before the attempt is given up.
-pub const OPEN_TIMEOUT_MS: u64 = 3_000;
+///
+/// Long, because a shot that begins with a low pressure or flow builds the first bar slowly. The
+/// group is still shut while it waits.
+pub const OPEN_TIMEOUT_MS: u64 = 10_000;
 /// The group closes this long after the pump is switched off.
 ///
 /// The pump runs down in about 0.9 s. Closing first would let it push against a closed valve;
@@ -41,12 +44,11 @@ pub const CLOSE_DELAY_MS: u64 = 200;
 ///
 /// Two readings. The tacho is an average over 0.2 s, so one low value can be a counting artefact.
 pub const SLOW_CONFIRM_MS: u64 = 200;
-/// Slowest pump command while the group is open: 10%, by calculation 380 rpm.
+/// Slowest pump command while the group is open or waiting to open: 15%, by calculation 570 rpm.
 ///
-/// Pressure control may command zero for a moment. Above about 1 bar this adds no water.
-pub const MIN_OPEN_DUTY: u8 = (FULL * 10).div_ceil(100) as u8;
-/// Slowest pump command while waiting for the first bar: 15%. Slower could never build it.
-pub const MIN_WAIT_DUTY: u8 = (FULL * 15).div_ceil(100) as u8;
+/// Well above [`MIN_RPM`], so that a shot asking for very little is not mistaken for a pump that
+/// slowed down. Slower could also never build the first bar.
+pub const MIN_GROUP_DUTY: u8 = (FULL * 15).div_ceil(100) as u8;
 
 /// The pump stops here in every mode. The manual's limit is 12 bar.
 pub const MAX_PRESSURE_BAR: f32 = 11.5;
@@ -237,8 +239,7 @@ impl PumpGuard {
                 self.fault = Some(if turning { Fault::NoPressure } else { Fault::PumpStopped });
                 return Outputs::default();
             } else {
-                let least = if pressure < LOW_PRESSURE_BAR { MIN_WAIT_DUTY } else { MIN_OPEN_DUTY };
-                return Outputs { pump: wanted.pump.max(least), ..Outputs::default() };
+                return Outputs { pump: wanted.pump.max(MIN_GROUP_DUTY), ..Outputs::default() };
             }
         }
 
@@ -256,7 +257,7 @@ impl PumpGuard {
             self.group = Group::Open { since, proven: proven || turning, slow_since };
         }
 
-        Outputs { pump: wanted.pump.max(MIN_OPEN_DUTY), group: true, water: false, fill: false }
+        Outputs { pump: wanted.pump.max(MIN_GROUP_DUTY), group: true, water: false, fill: false }
     }
 
     fn begin_closing(&mut self, now: u64) -> Outputs {
@@ -403,7 +404,7 @@ mod tests {
         run(&mut guard, 0, 0, SHOT, read(900.0, 9.0), ON);
         let rest = Outputs { pump: 0, ..SHOT };
         let out = run(&mut guard, 100, 5_000, rest, read(380.0, 3.0), ON);
-        assert_eq!(out, Outputs { pump: MIN_OPEN_DUTY, ..SHOT });
+        assert_eq!(out, Outputs { pump: MIN_GROUP_DUTY, ..SHOT });
         // And without the guard it does what the step says.
         assert_eq!(PumpGuard::new().step(0, rest, read(0.0, 3.0), OFF), rest);
     }

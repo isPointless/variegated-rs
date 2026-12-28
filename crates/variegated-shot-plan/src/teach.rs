@@ -281,11 +281,8 @@ mod tests {
     #[test]
     fn a_shot_from_the_panel_can_still_be_opened_there() {
         let timed = PlanStep {
-            target: Target::Pressure,
-            value: 30,
-            ramp: None,
-            limit: None,
             until: Until { seconds: Some(5), millilitres: Some(10), grams: None },
+            ..PlanStep::holding(Target::Pressure, 30)
         };
         let program = PlanStep { ramp: Some(Ramp { to: 60, over: Over::Seconds(5) }), ..timed };
         let old = Until { seconds: Some(40), millilitres: Some(80), grams: Some(36) };

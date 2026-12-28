@@ -74,6 +74,12 @@ export function formatExitCondition(
       const [groupIdx, targetValue] = stateCondition.value;
       const value = formatParameterValue(targetValue);
       conditionText = `${groupName(groupIdx)} Pressure < ${value} bar`;
+    } else if (stateCondition.type === 'GroupPressureFallsBelow') {
+      const [groupIdx, targetValue] = stateCondition.value;
+      conditionText = `${groupName(groupIdx)} Pressure falls below ${formatParameterValue(targetValue)} bar`;
+    } else if (stateCondition.type === 'GroupInputFlowRateFallsBelow') {
+      const [groupIdx, targetValue] = stateCondition.value;
+      conditionText = `${groupName(groupIdx)} Input Flow Rate falls below ${formatParameterValue(targetValue)} mL/s`;
     } else if (stateCondition.type === 'OutputWeightAbove') {
       const [groupIdx, targetValue] = stateCondition.value;
       const value = formatParameterValue(targetValue);

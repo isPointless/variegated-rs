@@ -415,6 +415,20 @@
             },
             "then": "NextStep",
             "description": null
+          },
+          {
+            "condition": {
+              "StateConditionMet": {
+                "GroupInputFlowRateFallsBelow": [
+                  0,
+                  {
+                    "Static": 1.0
+                  }
+                ]
+              }
+            },
+            "then": "NextStep",
+            "description": null
           }
         ],
         "description": null
@@ -607,6 +621,20 @@
             },
             "then": "NextStep",
             "description": null
+          },
+          {
+            "condition": {
+              "StateConditionMet": {
+                "GroupPressureAbove": [
+                  0,
+                  {
+                    "Static": 9.5
+                  }
+                ]
+              }
+            },
+            "then": "NextStep",
+            "description": null
           }
         ],
         "description": null
@@ -786,6 +814,34 @@
             "condition": {
               "After": {
                 "Static": 9.0
+              }
+            },
+            "then": "NextStep",
+            "description": null
+          },
+          {
+            "condition": {
+              "StateConditionMet": {
+                "GroupInputFlowRateAbove": [
+                  0,
+                  {
+                    "Static": 3.5
+                  }
+                ]
+              }
+            },
+            "then": "NextStep",
+            "description": null
+          },
+          {
+            "condition": {
+              "StateConditionMet": {
+                "GroupPressureFallsBelow": [
+                  0,
+                  {
+                    "Static": 4.0
+                  }
+                ]
               }
             },
             "then": "NextStep",
@@ -985,6 +1041,20 @@
             },
             "then": "NextStep",
             "description": null
+          },
+          {
+            "condition": {
+              "StateConditionMet": {
+                "GroupInputFlowRateFallsBelow": [
+                  0,
+                  {
+                    "Static": 1.0
+                  }
+                ]
+              }
+            },
+            "then": "NextStep",
+            "description": null
           }
         ],
         "description": null
@@ -1103,6 +1173,20 @@
             },
             "then": "NextStep",
             "description": null
+          },
+          {
+            "condition": {
+              "StateConditionMet": {
+                "GroupPressureAbove": [
+                  0,
+                  {
+                    "Static": 9.5
+                  }
+                ]
+              }
+            },
+            "then": "NextStep",
+            "description": null
           }
         ],
         "description": null
@@ -1208,6 +1292,34 @@
             "condition": {
               "After": {
                 "Static": 9.0
+              }
+            },
+            "then": "NextStep",
+            "description": null
+          },
+          {
+            "condition": {
+              "StateConditionMet": {
+                "GroupInputFlowRateAbove": [
+                  0,
+                  {
+                    "Static": 3.5
+                  }
+                ]
+              }
+            },
+            "then": "NextStep",
+            "description": null
+          },
+          {
+            "condition": {
+              "StateConditionMet": {
+                "GroupPressureFallsBelow": [
+                  0,
+                  {
+                    "Static": 4.0
+                  }
+                ]
               }
             },
             "then": "NextStep",

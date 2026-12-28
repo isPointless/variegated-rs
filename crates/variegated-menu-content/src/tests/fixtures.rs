@@ -129,7 +129,7 @@ pub fn full_context() -> MenuContext {
             empty_tank_guard: Some(true),
             finish_run_on_empty: Some(true),
             operator: Some(Default::default()),
-            tea_pump: Some(true),
+            tea_pump: Some(50),
             one_heater: Some(false),
         },
         panel_origin: Default::default(),

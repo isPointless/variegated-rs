@@ -24,7 +24,7 @@ use variegated_controller_types::{
     ImprovState, InputCommand, MachineCommand, MachineMode, Operation, Procedure, ProcedureStatus,
     RefusalReason, RoutineIndex, StartupQuestion, Status, TeachTarget,
 };
-use variegated_shot_plan::{Edit, Editor, Field, Outcome};
+use variegated_shot_plan::{Edit, Editor, Outcome};
 
 use super::front::{
     hot_water_stop, stepped_zone, zone_position, zone_setting, ButtonShot, ClockEdit, Front, StoredStop,
@@ -748,13 +748,7 @@ impl PanelHost {
             }
             _ => return,
         };
-        // Racing through P, F, D and DELETE is no use to anyone.
-        let steps_a_number = self
-            .controls
-            .editor
-            .as_ref()
-            .is_none_or(|(_, editor)| !matches!(editor.field(), Field::Target | Field::OverWhat | Field::Kind));
-        if steps_a_number {
+        if self.controls.editor.as_ref().is_none_or(|(_, editor)| editor.repeats()) {
             self.controls.repeat = Some(Repeat { by, since: now_ms, next: now_ms });
         }
     }

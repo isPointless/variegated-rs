@@ -12,9 +12,11 @@
 //!   it is in.
 //! - The ml and weight of a step count from the start of the shot. Reaching the value of a later
 //!   step ends every step before it, which is a jump over them.
-//! - What a program ramps over is its own: it counts from where the program starts, and concerns no
+//! - What a step ramps over is its own: it counts from where the step starts, and concerns no
 //!   other step. When to go on is something else, and works as for any step. Without that it goes on
 //!   when the ramp is done.
+//! - A flow or pressure to go on at is the step's own too. "Below" counts once the value has been
+//!   above it in that step, or a step would end before its pump got going.
 //! - The ml next to a weight stop only counts when the shot has no scale.
 #![no_std]
 
@@ -23,7 +25,7 @@ extern crate alloc;
 mod editor;
 pub mod teach;
 
-pub use editor::{Edit, Editor, Field, Outcome, Rows, Screen, ROW_WIDTH};
+pub use editor::{Edit, Editor, Outcome, Rows, Screen, ROW_WIDTH};
 
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -37,7 +39,7 @@ use variegated_controller_types::{
 /// The machine has one group.
 const GROUP: GroupIndex = 0;
 
-/// Most steps and programs one shot can have on the panel.
+/// Most steps one shot can have on the panel.
 pub const MAX_STEPS: usize = 8;
 
 /// When something ends. All `None` means it doesn't by itself; the first one reached wins.
@@ -50,14 +52,38 @@ pub struct Until {
     pub grams: Option<u16>,
 }
 
-/// How far a program's ramp goes, counted from where the program starts.
+/// A flow or pressure at which a step goes on, in tenths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    Above(u16),
+    /// Only once it has been above it in the same step.
+    Below(u16),
+}
+
+impl When {
+    pub const fn value(self) -> u16 {
+        match self {
+            When::Above(value) | When::Below(value) => value,
+        }
+    }
+
+    /// How the display writes it.
+    pub const fn sign(self) -> char {
+        match self {
+            When::Above(_) => '>',
+            When::Below(_) => '<',
+        }
+    }
+}
+
+/// How far a ramp goes, counted from where its step starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Over {
     Seconds(u16),
     Millilitres(u16),
 }
 
-/// What makes a step a program: its value moves in a straight line, and then stays.
+/// A value that moves in a straight line, and then stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ramp {
     /// Where it ends up, in the same measure as the value it starts from.
@@ -114,17 +140,34 @@ impl Target {
     }
 }
 
-/// One step, or with a [`PlanStep::ramp`] a program.
+/// One step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanStep {
     pub target: Target,
     /// Tenths of a bar or ml/s, or whole percent.
     pub value: u16,
-    /// `None` for a plain step.
+    /// `None` for a value that stays the same.
     pub ramp: Option<Ramp>,
     /// In tenths: at most this flow while holding a pressure, otherwise at most this pressure.
     pub limit: Option<u16>,
     pub until: Until,
+    /// Goes on at this flow.
+    pub flow: Option<When>,
+    /// Goes on at this pressure.
+    pub pressure: Option<When>,
+}
+
+impl PlanStep {
+    /// A step that holds `value` until the shot stops.
+    pub const fn holding(target: Target, value: u16) -> Self {
+        let until = Until { seconds: None, millilitres: None, grams: None };
+        Self { target, value, ramp: None, limit: None, until, flow: None, pressure: None }
+    }
+
+    /// Whether nothing of its own says when to go on.
+    pub const fn is_open_ended(&self) -> bool {
+        self.until.is_never() && self.flow.is_none() && self.pressure.is_none()
+    }
 }
 
 /// See the module documentation.
@@ -142,13 +185,7 @@ impl ShotPlan {
     pub fn default_for(button: usize) -> Self {
         let millilitres = DEFAULT_MILLILITRES.get(button).copied().unwrap_or(DEFAULT_MILLILITRES[0]);
         let mut steps = heapless::Vec::new();
-        let _ = steps.push(PlanStep {
-            target: Target::Pressure,
-            value: 90,
-            ramp: None,
-            limit: Some(40),
-            until: Until::default(),
-        });
+        let _ = steps.push(PlanStep { limit: Some(40), ..PlanStep::holding(Target::Pressure, 90) });
         Self { stop: Until { millilitres: Some(millilitres), ..Until::default() }, steps }
     }
 
@@ -174,16 +211,16 @@ impl ShotPlan {
 
     /// Whether step `index` still misses an end.
     ///
-    /// Only the last step may run until the shot stops. A program goes on when its ramp is done. And a
-    /// weight alone is not enough, because without a scale it is never reached.
+    /// Only the last step may run until the shot stops. One with a ramp goes on when that is done. And
+    /// a weight alone is not enough, because without a scale it is never reached.
     pub fn needs_an_end(&self, index: usize) -> bool {
         let Some(step) = self.steps.get(index) else { return false };
         let last = index + 1 == self.steps.len();
-        let time_or_volume = step.until.seconds.is_some() || self.millilitres_of(index).is_some();
-        if step.until.is_never() && (last || step.ramp.is_some()) {
+        if step.is_open_ended() && (last || step.ramp.is_some()) {
             return false;
         }
-        !time_or_volume
+        let measured = step.flow.is_some() || step.pressure.is_some();
+        !measured && step.until.seconds.is_none() && self.millilitres_of(index).is_none()
     }
 
     /// Write the plan out as a routine the shot engine runs.
@@ -252,10 +289,15 @@ impl ShotPlan {
         if let Some(seconds) = step.until.seconds {
             exit(RoutineExitCondition::After(number(seconds)), after(index));
         }
+        for condition in [step.flow.map(flow_condition), step.pressure.map(pressure_condition)] {
+            if let Some(condition) = condition {
+                exit(RoutineExitCondition::StateConditionMet(condition), after(index));
+            }
+        }
         // The end of the ramp, when nothing else says when to go on. The last one stays where it got
         // to until the shot stops.
         if let Some(ramp) = step.ramp
-            && step.until.is_never()
+            && step.is_open_ended()
             && index != last
         {
             exit(ramp_done(ramp.over), after(index));
@@ -303,10 +345,25 @@ impl ShotPlan {
                             step.until.grams = Some(value);
                         }
                     }
+                    RoutineExitCondition::StateConditionMet(condition) if own_end => match condition {
+                        StateCondition::GroupInputFlowRateAbove(GROUP, value) => {
+                            step.flow = Some(When::Above(read_tenths(&value)?))
+                        }
+                        StateCondition::GroupInputFlowRateFallsBelow(GROUP, value) => {
+                            step.flow = Some(When::Below(read_tenths(&value)?))
+                        }
+                        StateCondition::GroupPressureAbove(GROUP, value) => {
+                            step.pressure = Some(When::Above(read_tenths(&value)?))
+                        }
+                        StateCondition::GroupPressureFallsBelow(GROUP, value) => {
+                            step.pressure = Some(When::Below(read_tenths(&value)?))
+                        }
+                        _ => {}
+                    },
                     _ => {}
                 }
             }
-            // Going on when the ramp is done is what a program does by itself.
+            // Going on when the ramp is done is what a ramp does by itself.
             if let Some(Ramp { over: Over::Seconds(seconds), .. }) = step.ramp
                 && index != last
                 && step.until == (Until { seconds: Some(seconds), ..Until::default() })
@@ -416,7 +473,10 @@ fn read_stop(routine: &Routine) -> Until {
                 StateCondition::InputVolumeAboveRelativeToStart(GROUP, value)
                 | StateCondition::InputVolumeAboveWithoutScale(GROUP, value),
             ) => stop.millilitres = stop.millilitres.or(read_number(&value)),
-            RoutineExitCondition::StateConditionMet(StateCondition::OutputWeightAbove(GROUP, value)) => {
+            // A weight that only ends the last step looks the same, but doesn't ask for a scale.
+            RoutineExitCondition::StateConditionMet(StateCondition::OutputWeightAbove(GROUP, value))
+                if !routine.prerequisites.is_empty() =>
+            {
                 stop.grams = stop.grams.or(read_number(&value))
             }
             _ => {}
@@ -465,7 +525,7 @@ fn target_command(step: &PlanStep) -> RoutineCommand {
 /// A pressure is limited in flow, and anything else in pressure.
 fn limit_command(step: &PlanStep) -> RoutineCommand {
     let Some(limit) = step.limit else { return RoutineCommand::ClearGroupLimit(GROUP) };
-    let limit = ParameterValue::Static(limit as f32 / 10.0);
+    let limit = tenths(limit);
     match step.target {
         Target::Pressure => RoutineCommand::SetGroupFlowRateLimit(GROUP, limit),
         Target::Flow | Target::Duty => RoutineCommand::SetGroupPressureLimit(GROUP, limit),
@@ -480,13 +540,7 @@ fn read_commands(commands: &[RoutineCommand], first: bool) -> Option<PlanStep> {
     };
 
     let plain = |target: Target, value: &ParameterValue| {
-        Some(PlanStep {
-            target,
-            value: target.stored_value(fixed(value)?)?,
-            ramp: None,
-            limit: None,
-            until: Until::default(),
-        })
+        Some(PlanStep::holding(target, target.stored_value(fixed(value)?)?))
     };
     let ramp = |target: Target, end: &ParameterValue, seconds: &ParameterValue, origin: &TransitionOrigin| {
         let TransitionOrigin::Value(start) = origin else { return None };
@@ -525,7 +579,7 @@ fn read_commands(commands: &[RoutineCommand], first: bool) -> Option<PlanStep> {
         (RoutineCommand::ClearGroupLimit(GROUP), _) => None,
         (RoutineCommand::SetGroupFlowRateLimit(GROUP, value), Target::Pressure)
         | (RoutineCommand::SetGroupPressureLimit(GROUP, value), Target::Flow | Target::Duty) => {
-            Some(whole(fixed(value)? * 10.0)?)
+            Some(read_tenths(value)?)
         }
         _ => return None,
     };
@@ -560,12 +614,30 @@ fn ramp_done(over: Over) -> RoutineExitCondition {
     }
 }
 
+fn flow_condition(when: When) -> StateCondition {
+    match when {
+        When::Above(flow) => StateCondition::GroupInputFlowRateAbove(GROUP, tenths(flow)),
+        When::Below(flow) => StateCondition::GroupInputFlowRateFallsBelow(GROUP, tenths(flow)),
+    }
+}
+
+fn pressure_condition(when: When) -> StateCondition {
+    match when {
+        When::Above(pressure) => StateCondition::GroupPressureAbove(GROUP, tenths(pressure)),
+        When::Below(pressure) => StateCondition::GroupPressureFallsBelow(GROUP, tenths(pressure)),
+    }
+}
+
 fn weight_above(grams: u16) -> RoutineExitCondition {
     RoutineExitCondition::StateConditionMet(StateCondition::OutputWeightAbove(GROUP, number(grams)))
 }
 
 const fn number(value: u16) -> ParameterValue {
     ParameterValue::Static(value as f32)
+}
+
+const fn tenths(value: u16) -> ParameterValue {
+    ParameterValue::Static(value as f32 / 10.0)
 }
 
 fn fixed(value: &ParameterValue) -> Option<f32> {
@@ -577,6 +649,10 @@ fn fixed(value: &ParameterValue) -> Option<f32> {
 
 fn read_number(value: &ParameterValue) -> Option<u16> {
     whole(fixed(value)?)
+}
+
+fn read_tenths(value: &ParameterValue) -> Option<u16> {
+    whole(fixed(value)? * 10.0)
 }
 
 /// The value as a whole number, if it is one give or take rounding.
@@ -601,7 +677,7 @@ mod tests {
     use super::*;
 
     pub(crate) fn step(target: Target, value: u16) -> PlanStep {
-        PlanStep { target, value, ramp: None, limit: None, until: Until::default() }
+        PlanStep::holding(target, value)
     }
 
     fn until(seconds: Option<u16>, millilitres: Option<u16>, grams: Option<u16>) -> Until {
@@ -641,6 +717,12 @@ mod tests {
         over_time.until = until(Some(20), Some(50), None);
         let mut over_volume = step(Target::Duty, 80);
         over_volume.ramp = Some(Ramp { to: 30, over: Over::Millilitres(25) });
+        let mut measured = step(Target::Pressure, 30);
+        measured.flow = Some(When::Below(10));
+        measured.pressure = Some(When::Above(105));
+        let mut ramp_until = over_time;
+        ramp_until.until = Until::default();
+        ramp_until.pressure = Some(When::Below(70));
         // Goes on by itself.
         let to_the_end = PlanStep { ramp: Some(Ramp { to: 60, over: Over::Seconds(15) }), ..hold };
         let to_the_end = PlanStep { until: Until::default(), ..to_the_end };
@@ -654,6 +736,23 @@ mod tests {
             round_trip(&plan(stop, &[preinfuse, hold, over_time, over_volume, to_the_end]));
             round_trip(&plan(stop, &[over_volume, to_the_end, over_time, hold, preinfuse]));
             round_trip(&plan(stop, &[preinfuse, hold, over_time]));
+            round_trip(&plan(stop, &[measured, ramp_until, preinfuse]));
+            round_trip(&plan(stop, &[hold, ramp_until, measured]));
+            round_trip(&plan(stop, &[hold, ramp_until]));
+        }
+    }
+
+    /// Ends on the last step alone work like a stop of the whole shot, and may come back as one.
+    #[test]
+    fn ends_on_the_last_step_alone_can_be_opened_again() {
+        let mut last = step(Target::Pressure, 90);
+        last.until = until(None, Some(30), Some(25));
+        let mut first = step(Target::Pressure, 30);
+        first.until = until(Some(5), None, None);
+        for steps in [&[last][..], &[first, last][..]] {
+            let routine = plan(Until::default(), steps).to_routine("x");
+            let read = ShotPlan::from_routine(&routine).unwrap();
+            assert!(same_shot(&read.to_routine("x"), &routine));
         }
     }
 
@@ -665,6 +764,8 @@ mod tests {
             one.ramp = Some(Ramp { to: 60, over: Over::Seconds(90) });
             one.limit = Some(40);
             one.until = until(Some(100), Some(20 + index), Some(10 + index));
+            one.flow = Some(When::Below(10));
+            one.pressure = Some(When::Above(95));
             steps.push(one);
         }
         round_trip(&plan(until(Some(119), Some(90), Some(80)), &steps));
@@ -754,6 +855,9 @@ mod tests {
         assert!(!plan(Until::default(), &[program, open]).needs_an_end(0));
         let weighed = PlanStep { until: weight.until, ..program };
         assert!(plan(Until::default(), &[weighed, open]).needs_an_end(0));
+        // A flow or pressure is measured without a scale.
+        let measured = PlanStep { flow: Some(When::Below(10)), ..weight };
+        assert!(!plan(Until::default(), &[measured, open]).needs_an_end(0));
         // A later step's ml ends it too.
         let volume = PlanStep { until: until(None, Some(30), None), ..open };
         assert!(!plan(Until::default(), &[open, volume]).needs_an_end(0));
@@ -787,15 +891,32 @@ mod tests {
         tared.steps[0].entry_command.insert(0, RoutineCommand::TareGroupScale(0));
         assert_eq!(ShotPlan::from_routine(&tared), None);
 
-        let mut other_exit = base.clone();
-        other_exit.steps[0].exits.push(RoutineExit::new(
-            RoutineExitCondition::StateConditionMet(StateCondition::GroupPressureAbove(
-                0,
-                ParameterValue::Static(3.0),
-            )),
-            RoutineStepExitType::Finished,
-        ));
-        assert_eq!(ShotPlan::from_routine(&other_exit), None);
+        // The plain "below" of the web page may count from the first moment, which this one doesn't.
+        let ending_at = |condition| {
+            let mut other = base.clone();
+            let condition = RoutineExitCondition::StateConditionMet(condition);
+            other.steps[0].exits.push(RoutineExit::new(condition, RoutineStepExitType::Finished));
+            ShotPlan::from_routine(&other)
+        };
+        let three = ParameterValue::Static(3.0);
+        assert_eq!(ending_at(StateCondition::GroupPressureBelow(0, three)), None);
+        assert_eq!(ending_at(StateCondition::BoilerPressureAbove(0, three)), None);
+        let shown = ending_at(StateCondition::GroupPressureAbove(0, three)).unwrap();
+        assert_eq!(shown.steps[0].pressure, Some(When::Above(30)));
+
+        // Two of the same, or an end of the whole shot in the first of two steps.
+        let two = plan(Until::default(), &[
+            PlanStep { flow: Some(When::Above(30)), ..step(Target::Pressure, 30) },
+            step(Target::Pressure, 90),
+        ]);
+        let mut twice = two.to_routine("x");
+        let again = StateCondition::GroupInputFlowRateAbove(0, ParameterValue::Static(4.0));
+        let again = RoutineExitCondition::StateConditionMet(again);
+        twice.steps[0].exits.push(RoutineExit::new(again, RoutineStepExitType::NextStep));
+        assert_eq!(ShotPlan::from_routine(&twice), None);
+        let mut too_much = two.to_routine("x");
+        too_much.steps[0].exits.push(RoutineExit::new(again, RoutineStepExitType::Finished));
+        assert_eq!(ShotPlan::from_routine(&too_much), None);
 
         let mut too_fine = base.clone();
         too_fine.steps[0].entry_command[0] =

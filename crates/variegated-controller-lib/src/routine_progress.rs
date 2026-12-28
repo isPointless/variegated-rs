@@ -167,7 +167,8 @@ fn state_progress(
         }),
 
         StateCondition::GroupInputFlowRateAbove(group, target)
-        | StateCondition::GroupInputFlowRateBelow(group, target) => Some(ExitProgress {
+        | StateCondition::GroupInputFlowRateBelow(group, target)
+        | StateCondition::GroupInputFlowRateFallsBelow(group, target) => Some(ExitProgress {
             current: status.get_group_status(*group).and_then(|g| g.input_flow_rate),
             target: resolve(target, status, routine),
             unit: ParameterUnit::MillilitersPerSecond,
@@ -175,7 +176,8 @@ fn state_progress(
         }),
 
         StateCondition::GroupPressureAbove(group, target)
-        | StateCondition::GroupPressureBelow(group, target) => Some(ExitProgress {
+        | StateCondition::GroupPressureBelow(group, target)
+        | StateCondition::GroupPressureFallsBelow(group, target) => Some(ExitProgress {
             current: status.get_group_status(*group).and_then(|g| g.pressure),
             target: resolve(target, status, routine),
             unit: ParameterUnit::Bar,

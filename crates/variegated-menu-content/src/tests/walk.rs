@@ -38,6 +38,7 @@ fn menus(shape: &Shape) -> AllocVec<MenuId> {
         MenuId::EditBrewTemperature,
         MenuId::EditSteamTemperature,
         MenuId::EditBrewTarget,
+        MenuId::EditTeaPump,
         MenuId::EditPanelOriginX,
         MenuId::EditPanelOriginY,
         MenuId::Water,
@@ -517,6 +518,7 @@ fn only_the_editors_that_should_send_do_send() {
         MenuId::EditBrewTemperature,
         MenuId::EditSteamTemperature,
         MenuId::EditBrewTarget,
+        MenuId::EditTeaPump,
         MenuId::EditPanelOriginX,
         MenuId::EditPanelOriginY,
         MenuId::EditScheduleTime(1),
@@ -527,6 +529,7 @@ fn only_the_editors_that_should_send_do_send() {
             MenuId::EditBrewTemperature
                 | MenuId::EditSteamTemperature
                 | MenuId::EditBrewTarget
+                | MenuId::EditTeaPump
         );
         assert_eq!(
             confirm_editor(editor, 42.0, &ctx.config).is_some(),
@@ -578,4 +581,19 @@ fn a_deleted_schedule_leaves_an_empty_screen() {
             shape.name
         );
     }
+}
+
+/// Hot water's pump speed: `Off` and 0% are the same thing, and it never asks for a speed at which
+/// the pump may stand still.
+#[test]
+fn the_tea_pump_is_a_speed_or_off() {
+    use variegated_controller_types::{DutyCycle, MachineCommand, WaterDispersalPumpStrategy};
+    let config = super::fixtures::full_context().config;
+    let sent = |value| match confirm_editor(MenuId::EditTeaPump, value, &config) {
+        Some(MachineCommand::SetWaterDispersalPumpStrategy(0, strategy)) => strategy,
+        _ => panic!("nothing sent for {value}"),
+    };
+    assert_eq!(sent(0.0), WaterDispersalPumpStrategy::NoPump);
+    assert_eq!(sent(5.0), WaterDispersalPumpStrategy::NoPump);
+    assert_eq!(sent(50.0), WaterDispersalPumpStrategy::AlwaysPump(DutyCycle::new(50)));
 }

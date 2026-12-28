@@ -185,9 +185,32 @@ pub struct RoutineExecutionContext<StateT, ConfigurationT> {
     cup: crate::cup::Cup,
     /// Shot volume when the current step began: where a ramp over ml starts.
     step_start_volume: f32,
+    /// Highest flow and pressure since the current step began. "Falls below" needs to know that
+    /// the value was above it first.
+    step_peak: StepPeak,
 
     pub(crate) saved_state: StateT,
     pub(crate) saved_configuration: ConfigurationT,
+}
+
+/// The highest flow and pressure of the group in one step.
+#[derive(Clone, Copy, Debug, Default)]
+struct StepPeak {
+    flow: f32,
+    pressure: f32,
+}
+
+impl StepPeak {
+    fn see(&mut self, status: &Status) {
+        let Some(group) = status.group_statuses.values().next() else { return };
+        self.flow = self.flow.max(group.input_flow_rate.unwrap_or(0.0));
+        self.pressure = self.pressure.max(group.pressure.unwrap_or(0.0));
+    }
+}
+
+/// A sensor that doesn't answer hasn't fallen.
+fn fell_below(peak: f32, now: Option<f32>, value: f32) -> bool {
+    peak > value && now.is_some_and(|now| now < value)
 }
 
 impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
@@ -217,6 +240,7 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             without_scale: false,
             cup: Default::default(),
             step_start_volume: 0.0,
+            step_peak: StepPeak::default(),
             saved_state,
             saved_configuration,
         }
@@ -697,6 +721,8 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             self.cup.weigh(grams, shot_volume(status, *group));
         }
 
+        self.step_peak.see(status);
+
         // Check exit conditions
         let exits = self.routine.steps[self.current_step.unwrap()].exits.clone();
         for exit in &exits {
@@ -776,6 +802,10 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             .keys()
             .next()
             .map_or(0.0, |group| shot_volume(status, *group));
+        // What the step before it left behind counts: going from 9 bar down to 3, "falls below 4"
+        // starts from above.
+        self.step_peak = StepPeak::default();
+        self.step_peak.see(status);
         self.routine.steps[step].entry_command.iter()
             .map(|cmd| self.resolve_command(cmd, status))
             .collect()
@@ -816,6 +846,14 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             StateCondition::GroupPressureBelow(idx, pv) => {
                 let threshold = self.resolve_value(&pv);
                 status.get_group_status(idx).map_or(false, |s| s.pressure.unwrap_or(0.0) < threshold)
+            }
+            StateCondition::GroupInputFlowRateFallsBelow(idx, pv) => {
+                let flow = status.get_group_status(idx).and_then(|s| s.input_flow_rate);
+                fell_below(self.step_peak.flow, flow, self.resolve_value(&pv))
+            }
+            StateCondition::GroupPressureFallsBelow(idx, pv) => {
+                let pressure = status.get_group_status(idx).and_then(|s| s.pressure);
+                fell_below(self.step_peak.pressure, pressure, self.resolve_value(&pv))
             }
             StateCondition::WaterTapFlowRateAbove(_idx, _pv) => {
                 // WaterTapStatus doesn't currently track flow rate
@@ -2249,7 +2287,7 @@ mod shot_plan_engine_tests {
 
     use super::*;
     use variegated_controller_types::{BrewStatus, GroupStatus};
-    use variegated_shot_plan::{Over, PlanStep, Ramp, ShotPlan, Target, Until};
+    use variegated_shot_plan::{Over, PlanStep, Ramp, ShotPlan, Target, Until, When};
 
     fn status(millilitres: f32, grams: Option<f32>) -> Status {
         let mut status = Status::new();
@@ -2280,7 +2318,7 @@ mod shot_plan_engine_tests {
     }
 
     fn step(value: u16) -> PlanStep {
-        PlanStep { target: Target::Pressure, value, ramp: None, limit: None, until: Until::default() }
+        PlanStep::holding(Target::Pressure, value)
     }
 
     fn weight_shot(millilitres: Option<u16>) -> ShotPlan {
@@ -2294,6 +2332,63 @@ mod shot_plan_engine_tests {
             [MachineCommand::SetGroupBrewControlTarget(_, _, Some(update))] => update.pressure.unwrap(),
             _ => panic!("expected one target, got {} commands", commands.len()),
         }
+    }
+
+    fn group_at(flow: Option<f32>, pressure: Option<f32>) -> Status {
+        let mut status = status(0.0, None);
+        let group = status.group_statuses.get_mut(&0).unwrap();
+        group.input_flow_rate = flow;
+        group.pressure = pressure;
+        status
+    }
+
+    /// Two steps, of which the first goes on by `flow` or `pressure`.
+    fn conditional(flow: Option<When>, pressure: Option<When>) -> RoutineExecutionContext<(), ()> {
+        let mut plan = ShotPlan::default_for(0);
+        plan.steps[0] = PlanStep { flow, pressure, ..step(30) };
+        let _ = plan.steps.push(step(90));
+        running(&plan)
+    }
+
+    #[test]
+    fn below_only_counts_after_it_was_above() {
+        let mut context = conditional(Some(When::Below(10)), None);
+        // The pump is only starting.
+        for flow in [Some(0.0), Some(0.6), Some(4.0), None, Some(1.1)] {
+            context.step(&group_at(flow, None), None);
+            assert_eq!(context.current_step, Some(0), "{flow:?}");
+        }
+        context.step(&group_at(Some(0.9), None), None);
+        assert_eq!(context.current_step, Some(1));
+
+        let mut context = conditional(None, Some(When::Below(40)));
+        context.step(&group_at(None, Some(2.0)), None);
+        context.step(&group_at(None, Some(4.5)), None);
+        assert_eq!(context.current_step, Some(0));
+        context.step(&group_at(None, Some(3.9)), None);
+        assert_eq!(context.current_step, Some(1));
+    }
+
+    /// Each step looks at its own highest value, which includes where it started.
+    #[test]
+    fn below_starts_over_in_every_step() {
+        let mut context = conditional(None, Some(When::Below(40)));
+        context.transition_to(0, &group_at(None, Some(9.0)));
+        context.transition_to(0, &group_at(None, Some(3.0)));
+        context.step(&group_at(None, Some(2.0)), None);
+        assert_eq!(context.current_step, Some(0));
+        context.transition_to(0, &group_at(None, Some(9.0)));
+        context.step(&group_at(None, Some(3.0)), None);
+        assert_eq!(context.current_step, Some(1));
+    }
+
+    #[test]
+    fn above_and_whichever_comes_first() {
+        let mut context = conditional(Some(When::Above(30)), Some(When::Above(20)));
+        context.step(&group_at(Some(2.9), Some(1.9)), None);
+        assert_eq!(context.current_step, Some(0));
+        context.step(&group_at(Some(1.0), Some(2.1)), None);
+        assert_eq!(context.current_step, Some(1));
     }
 
     #[test]

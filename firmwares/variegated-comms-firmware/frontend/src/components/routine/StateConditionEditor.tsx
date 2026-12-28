@@ -29,6 +29,8 @@ type ConditionType =
   | 'InputVolumeAboveRelativeToStart'
   | 'InputVolumeAboveWithoutScale'
   | 'InputVolumeAboveInStep'
+  | 'GroupInputFlowRateFallsBelow'
+  | 'GroupPressureFallsBelow'
   | 'GroupOutputConductivityAbove'
   | 'GroupOutputConductivityBelow'
   | 'GroupExtractionRateAbove'
@@ -78,6 +80,8 @@ const THRESHOLD_CONDITIONS = [
   'InputVolumeAboveRelativeToStart',
   'InputVolumeAboveWithoutScale',
   'InputVolumeAboveInStep',
+  'GroupInputFlowRateFallsBelow',
+  'GroupPressureFallsBelow',
   'GroupOutputConductivityAbove',
   'GroupOutputConductivityBelow',
   'GroupExtractionRateAbove',
@@ -191,9 +195,11 @@ export function StateConditionEditor({ condition, onChange, parameters, derivedP
       case 'BoilerPressureBelow':
       case 'GroupPressureAbove':
       case 'GroupPressureBelow':
+      case 'GroupPressureFallsBelow':
         return 'Bar';
       case 'GroupInputFlowRateAbove':
       case 'GroupInputFlowRateBelow':
+      case 'GroupInputFlowRateFallsBelow':
       case 'WaterTapFlowRateAbove':
       case 'WaterTapFlowRateBelow':
         return 'MillilitersPerSecond';
@@ -248,8 +254,18 @@ export function StateConditionEditor({ condition, onChange, parameters, derivedP
 
               { value: 'GroupInputFlowRateAbove', label: 'Input flow is above', group: 'Group' },
               { value: 'GroupInputFlowRateBelow', label: 'Input flow is below', group: 'Group' },
+              {
+                value: 'GroupInputFlowRateFallsBelow',
+                label: 'Input flow falls below, after being above it in this step',
+                group: 'Group',
+              },
               { value: 'GroupPressureAbove', label: 'Pressure is above', group: 'Group' },
               { value: 'GroupPressureBelow', label: 'Pressure is below', group: 'Group' },
+              {
+                value: 'GroupPressureFallsBelow',
+                label: 'Pressure falls below, after being above it in this step',
+                group: 'Group',
+              },
               { value: 'OutputWeightAbove', label: 'Output weight is above', group: 'Group' },
               { value: 'OutputWeightBelow', label: 'Output weight is below', group: 'Group' },
               {

@@ -388,4 +388,12 @@ pub enum StateCondition {
     /// Millilitres since this step began, whatever the shot had before it. The end of a ramp over
     /// water, which counts its own.
     InputVolumeAboveInStep(GroupIndex, ParameterValue),
+
+    /// Input flow below a value it was above earlier in this step.
+    ///
+    /// Not `GroupInputFlowRateBelow`: a step that begins with little flow meets that one before
+    /// it has done anything.
+    GroupInputFlowRateFallsBelow(GroupIndex, ParameterValue),
+    /// Group pressure below a value it was above earlier in this step.
+    GroupPressureFallsBelow(GroupIndex, ParameterValue),
 }

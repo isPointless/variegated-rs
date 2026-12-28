@@ -99,8 +99,8 @@ use crate::ws_types::{EncodedPayload, QueryOutcome};
 /// - `Configuration.operator`, `temporary_scale` and `scales_released`.
 ///
 /// And appended variants: `BluetoothDriverKind` from `Felicita` (5) up to and including
-/// `CoffeeScale` (22), `RefusalReason` from `Busy`, `StateCondition::InputVolumeAboveWithoutScale` and
-/// `InputVolumeAboveInStep`, and `RoutineCommand::RampGroupTargetOverVolume`.
+/// `CoffeeScale` (22), `RefusalReason` from `Busy`, `StateCondition` from
+/// `InputVolumeAboveWithoutScale` up to and including `GroupPressureFallsBelow`, and `RoutineCommand::RampGroupTargetOverVolume`.
 ///
 /// Every message that carries a `Status` or a `Configuration` is longer, so a v3 reader can not
 /// follow it.
