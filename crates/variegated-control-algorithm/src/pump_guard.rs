@@ -13,6 +13,10 @@
 //! enter it. So the group opens only when the pump is turning and, below 1 bar, only once there
 //! is pressure behind it.
 //!
+//! Closing is the same rule the other way round: the group shuts first, or together with the pump,
+//! never after it. That way water only ever flows out of the boiler past the group valve. A pump
+//! that stops first leaves a moment in which it can come back in.
+//!
 //! # Time
 //!
 //! In milliseconds passed in by the caller, so the rules can be tested without a clock.
@@ -35,11 +39,13 @@ pub const SPIN_UP_MS: u64 = 1_000;
 /// Long, because a shot that begins with a low pressure or flow builds the first bar slowly. The
 /// group is still shut while it waits.
 pub const OPEN_TIMEOUT_MS: u64 = 10_000;
-/// The group closes this long after the pump is switched off.
+/// From this boiler pressure on, the pump stops at the same moment the group closes.
 ///
-/// The pump runs down in about 0.9 s. Closing first would let it push against a closed valve;
-/// waiting until it stands still would leave the group open without a pump.
-pub const CLOSE_DELAY_MS: u64 = 200;
+/// There is enough pressure behind the valve to keep the water moving outwards while it shuts, and
+/// a pump that kept going would only push it up further.
+pub const STOP_TOGETHER_BAR: f32 = 4.0;
+/// Below [`STOP_TOGETHER_BAR`] the pump keeps running this long after the group has closed.
+pub const PUMP_TAIL_MS: u64 = 200;
 /// How long the tacho must stay under [`MIN_RPM`] before an open group closes.
 ///
 /// Two readings. The tacho is an average over 0.2 s, so one low value can be a counting artefact.
@@ -118,7 +124,7 @@ enum Group {
     Waiting { since: u64 },
     /// Valve open. `proven` once the tacho has shown [`MIN_RPM`].
     Open { since: u64, proven: bool, slow_since: Option<u64> },
-    /// Pump off, valve about to shut.
+    /// Valve shut, pump still running for [`PUMP_TAIL_MS`].
     Closing { since: u64 },
 }
 
@@ -127,6 +133,8 @@ enum Group {
 pub struct PumpGuard {
     group: Group,
     fault: Option<Fault>,
+    /// The pump command given last, which is the one to keep up while the group closes.
+    pump: u8,
     /// When the pump was last switched on, for the stall and pressure rules.
     pump_since: Option<u64>,
     /// Since when a commanded pump has shown no speed.
@@ -142,7 +150,7 @@ impl Default for PumpGuard {
 impl PumpGuard {
     /// Everything shut and off.
     pub const fn new() -> Self {
-        Self { group: Group::Closed, fault: None, pump_since: None, stalled_since: None }
+        Self { group: Group::Closed, fault: None, pump: 0, pump_since: None, stalled_since: None }
     }
 
     /// The fault holding everything off, if any.
@@ -152,7 +160,7 @@ impl PumpGuard {
 
     /// Whether the group valve is open. False while waiting for pressure.
     pub fn group_open(&self) -> bool {
-        matches!(self.group, Group::Open { .. } | Group::Closing { .. })
+        matches!(self.group, Group::Open { .. })
     }
 
     /// Decide this moment's outputs.
@@ -185,18 +193,12 @@ impl PumpGuard {
         self.watch_pump(now, &mut out, readings, rules);
 
         if self.fault.is_some() {
-            out = match self.group {
-                // The group still closes the usual way, pump first.
-                Group::Open { .. } if guarded => self.begin_closing(now),
-                // Already on its way; `step_group` shuts it when its time is up. Starting over
-                // here would hold it open for as long as the fault lasts.
-                Group::Closing { .. } => out,
-                _ => {
-                    self.group = Group::Closed;
-                    Outputs::default()
-                }
-            };
+            // Everything at once. A pump that failed, or that went over the limit, is not one to
+            // keep running for a moment longer.
+            self.group = Group::Closed;
+            out = Outputs::default();
         }
+        self.pump = out.pump;
         self.pump_since = match (out.pump > 0, self.pump_since) {
             (true, Some(since)) => Some(since),
             (true, None) => Some(now),
@@ -206,21 +208,29 @@ impl PumpGuard {
     }
 
     fn step_group(&mut self, now: u64, wanted: Outputs, readings: Readings, cold_fill: bool) -> Outputs {
-        // A pump that is still running down feeds nothing new until the group is shut.
+        // No reading counts as enough pressure: without one there is no telling what a pump behind
+        // a closed valve is doing.
+        let stop_together = readings.pressure.is_none_or(|pressure| pressure >= STOP_TOGETHER_BAR);
+
+        // Until the pump has stopped, nothing new is served, not even a new shot.
         if let Group::Closing { since } = self.group {
-            if now.saturating_sub(since) < CLOSE_DELAY_MS {
-                return Outputs { group: true, ..Outputs::default() };
+            if !stop_together && now.saturating_sub(since) < PUMP_TAIL_MS {
+                return Outputs { pump: self.pump, ..Outputs::default() };
             }
             self.group = Group::Closed;
         }
 
         if !wanted.group {
-            return if self.group_open() {
-                self.begin_closing(now)
-            } else {
+            if !self.group_open() {
                 self.group = Group::Closed;
-                wanted
-            };
+                return wanted;
+            }
+            if stop_together {
+                self.group = Group::Closed;
+                return Outputs::default();
+            }
+            self.group = Group::Closing { since: now };
+            return Outputs { pump: self.pump, ..Outputs::default() };
         }
 
         if self.group == Group::Closed {
@@ -258,11 +268,6 @@ impl PumpGuard {
         }
 
         Outputs { pump: wanted.pump.max(MIN_GROUP_DUTY), group: true, water: false, fill: false }
-    }
-
-    fn begin_closing(&mut self, now: u64) -> Outputs {
-        self.group = Group::Closing { since: now };
-        Outputs { group: true, ..Outputs::default() }
     }
 
     /// The two pump rules that hold whatever the pump is feeding.
@@ -307,8 +312,8 @@ mod tests {
         while now <= to {
             out = guard.step(now, wanted, readings, rules);
             // The rule all others serve.
-            if rules.guard_group && out.group && out.pump == 0 {
-                assert!(matches!(guard.group, Group::Closing { .. }), "group open without pump at {now}");
+            if rules.guard_group && rules.has_tacho && out.group {
+                assert!(out.pump > 0, "group open without pump at {now}");
             }
             now += 100;
         }
@@ -378,24 +383,57 @@ mod tests {
     }
 
     #[test]
-    fn the_pump_stops_before_the_group_closes() {
+    fn under_pressure_group_and_pump_stop_together() {
+        // Without a reading too: then nobody watches what the pump does behind a closed valve.
+        let blind = Readings { rpm: Some(900.0), pressure: None };
+        for end in [read(900.0, STOP_TOGETHER_BAR), read(900.0, 9.0), blind] {
+            let mut guard = PumpGuard::new();
+            run(&mut guard, 0, 1_000, SHOT, read(900.0, 9.0), ON);
+            assert_eq!(guard.step(1_100, Outputs::default(), end, ON), Outputs::default());
+            assert_eq!(guard.fault(), None);
+        }
+    }
+
+    #[test]
+    fn at_low_pressure_the_group_closes_first() {
         let mut guard = PumpGuard::new();
-        run(&mut guard, 0, 1_000, SHOT, read(900.0, 9.0), ON);
+        run(&mut guard, 0, 1_000, SHOT, read(900.0, 2.0), ON);
         let idle = Outputs::default();
-        assert_eq!(guard.step(1_100, idle, read(900.0, 9.0), ON), Outputs { group: true, ..idle });
-        assert_eq!(guard.step(1_200, idle, read(700.0, 9.0), ON), Outputs { group: true, ..idle });
-        assert_eq!(guard.step(1_300, idle, read(600.0, 9.0), ON), idle);
+        let tail = Outputs { pump: SHOT.pump, ..idle };
+        assert_eq!(guard.step(1_100, idle, read(900.0, 2.0), ON), tail);
+        assert!(!guard.group_open());
+        assert_eq!(guard.step(1_200, idle, read(900.0, 3.0), ON), tail);
+        assert_eq!(guard.step(1_300, idle, read(900.0, 3.5), ON), idle);
         assert_eq!(guard.fault(), None);
     }
 
-    /// Hot water asked for in the moment after a shot waits for the group to shut.
+    #[test]
+    fn the_pump_does_not_build_pressure_behind_a_closed_group() {
+        let mut guard = PumpGuard::new();
+        run(&mut guard, 0, 1_000, SHOT, read(900.0, 2.0), ON);
+        assert!(guard.step(1_100, Outputs::default(), read(900.0, 2.0), ON).pump > 0);
+        assert_eq!(guard.step(1_150, Outputs::default(), read(900.0, 4.0), ON), Outputs::default());
+    }
+
+    /// Hot water asked for in the moment after a shot waits until the pump has let go.
     #[test]
     fn nothing_new_starts_while_the_group_is_closing() {
         let mut guard = PumpGuard::new();
-        run(&mut guard, 0, 1_000, SHOT, read(900.0, 9.0), ON);
+        run(&mut guard, 0, 1_000, SHOT, read(900.0, 2.0), ON);
         let water = Outputs { pump: 255, water: true, ..Outputs::default() };
-        assert_eq!(guard.step(1_100, water, read(900.0, 9.0), ON).pump, 0);
-        assert_eq!(guard.step(1_300, water, read(600.0, 9.0), ON), water);
+        let tail = Outputs { pump: SHOT.pump, ..Outputs::default() };
+        assert_eq!(guard.step(1_100, water, read(900.0, 2.0), ON), tail);
+        assert_eq!(guard.step(1_200, SHOT, read(900.0, 2.0), ON), tail);
+        assert_eq!(guard.step(1_300, water, read(600.0, 2.0), ON), water);
+    }
+
+    #[test]
+    fn a_fault_shuts_everything_at_once() {
+        let mut guard = PumpGuard::new();
+        run(&mut guard, 0, 1_000, SHOT, read(900.0, 2.0), ON);
+        guard.step(1_100, SHOT, read(0.0, 2.0), ON);
+        assert_eq!(guard.step(1_300, SHOT, read(0.0, 2.0), ON), Outputs::default());
+        assert_eq!(guard.fault(), Some(Fault::PumpStopped));
     }
 
     #[test]

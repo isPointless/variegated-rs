@@ -149,11 +149,12 @@ impl<'a> DualBoilerMechanism<'a> {
         self.outputs = outputs;
 
         let position = |open: bool| if open { 100 } else { 0 };
-        if let Some(pump) = &mut self.pump {
-            let _ = pump.set_duty_cycle(HexadecimalDutyCycleType::new(outputs.pump));
-        }
+        // The group before the pump: when both stop in one pass, the valve must not be the last.
         if let Some(solenoid) = &mut self.group_solenoid {
             let _ = solenoid.set_valve_state(position(outputs.group));
+        }
+        if let Some(pump) = &mut self.pump {
+            let _ = pump.set_duty_cycle(HexadecimalDutyCycleType::new(outputs.pump));
         }
         if let Some(solenoid) = &mut self.water_dispersal_solenoid {
             let _ = solenoid.set_valve_state(position(outputs.water));
