@@ -4,13 +4,14 @@ import { memo } from 'preact/compat';
 import {
   Alert,
   Badge,
+  Button,
   Reading,
   Section,
   focusRingStyle,
   tokens,
   useInteractive,
 } from '@variegated-coffee/ui';
-import { Status, RoutineSummaryStorage, Warning } from '../schemas/schemas';
+import { ProcedureStatus, Status, RoutineSummaryStorage, Warning } from '../schemas/schemas';
 import { useMachine } from '../contexts/MachineContext';
 import { BoilerStatusCard } from './BoilerStatusCard';
 import { GroupStatusCard } from './GroupStatusCard';
@@ -35,6 +36,19 @@ const WARNINGS: Record<Warning['type'], string> = {
   HeatDisabled: 'The heaters are disabled in the settings.',
   LevelProbeBad: 'The level probe of the steam boiler kept reading wet while it was emptied.',
 };
+
+/** The backflush, which can be started from here and so has to be visible and stoppable here.
+ *  `null` for anything else: the other procedures are done standing at the machine. */
+function backflushText(procedure: ProcedureStatus | null): string | null {
+  switch (procedure?.type) {
+    case 'BackflushPumping':
+      return `Backflush, round ${procedure.value.round} of ${procedure.value.rounds}: building pressure`;
+    case 'BackflushResting':
+      return `Backflush, round ${procedure.value.round} of ${procedure.value.rounds}: releasing pressure`;
+    default:
+      return null;
+  }
+}
 
 type MachineMode = 'On' | 'Off';
 
@@ -181,6 +195,18 @@ const StatusDisplayComponent = ({ status, routines }: StatusDisplayProps) => {
     showNotice('Mode change sent');
   };
 
+  const backflush = backflushText(status.operation.procedure);
+  const stopBackflush = () => {
+    const ws = getWebSocketService();
+    if (!ws) {
+      showError('Not connected to the machine');
+      return;
+    }
+    ws.sendCommandAwaitingAck({ type: 'Operate', value: { type: 'StopProcedure' } }).catch((e) =>
+      showError(e instanceof Error ? e.message : String(e))
+    );
+  };
+
   const boilerEntries = getBoilerEntries();
   const groupEntries = getGroupEntries();
   const steamWandStatusEntries = Array.from(status.steam_wand_statuses.entries());
@@ -296,6 +322,15 @@ const StatusDisplayComponent = ({ status, routines }: StatusDisplayProps) => {
           </Tile>
         )}
       </div>
+
+      {backflush && (
+        <div style={{ display: 'flex', gap: tokens.space.md, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>{backflush}</span>
+          <Button variant="secondary" size="sm" onClick={stopBackflush}>
+            Stop backflush
+          </Button>
+        </div>
+      )}
 
       {status.routine_execution && (
         <RoutineExecutionCard execution={status.routine_execution} routines={routines} status={status} />

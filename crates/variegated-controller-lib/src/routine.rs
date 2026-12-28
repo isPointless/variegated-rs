@@ -1933,64 +1933,28 @@ pub fn create_volumetric_shot_routine(group: GroupIndex, milliliters: f32, bloom
     }
 }
 
-pub fn create_backflush_routine(group: GroupIndex, pump_duty_cycle: DutyCycleType) -> Routine {
-    const PUMP_ON_TIME: f32 = 4.0; // seconds
-    const PUMP_OFF_TIME: f32 = 5.0; // seconds
-    const NUM_CYCLES: usize = 5;
+/// Where the backflush is in the list of routines.
+///
+/// Running it starts [`Procedure::Backflush`](variegated_controller_types::Procedure::Backflush),
+/// the same as the buttons do. That one pumps until there is pressure and not for a fixed time,
+/// which the steps of a routine can't watch over round after round.
+pub const BACKFLUSH_ROUTINE: RoutineIndex = RoutineIndex::Internal(0);
 
-    let mut steps = vec![
-        // Step 0: Initialize - set group to full power
-        RoutineStep {
-            entry_command: vec![RoutineCommand::SetGroupFixedDutyCycle(group, ParameterValue::Static(pump_duty_cycle.value() as f32))],
-            exits: vec![RoutineExit::new(
-                RoutineExitCondition::Always,
-                RoutineStepExitType::NextStep
-            )],
-            description: Some("Initializing".try_into().unwrap()),
-        },
-    ];
-
-    // Generate 10 cycles of pump on/off
-    for cycle in 0..NUM_CYCLES {
-        let is_last_cycle = cycle == NUM_CYCLES - 1;
-
-        // Pump ON step
-        steps.push(RoutineStep {
-            entry_command: vec![RoutineCommand::StartBrewing(group)],
-            exits: vec![RoutineExit::new(
-                RoutineExitCondition::After(ParameterValue::Static(PUMP_ON_TIME)),
-                RoutineStepExitType::NextStep
-            )],
-            description: Some(format!("Backflush cycle {} - pump on", cycle + 1).try_into().unwrap()),
-        });
-
-        // Pump OFF step
-        let exit_type = if is_last_cycle {
-            RoutineStepExitType::Finished
-        } else {
-            RoutineStepExitType::NextStep
-        };
-
-        steps.push(RoutineStep {
-            entry_command: vec![RoutineCommand::StopBrewing(group)],
-            exits: vec![RoutineExit::new(
-                RoutineExitCondition::After(ParameterValue::Static(PUMP_OFF_TIME)),
-                exit_type
-            )],
-            description: Some(format!("Backflush cycle {} - pump off", cycle + 1).try_into().unwrap()),
-        });
-    }
-
+/// What stands for the backflush in the list: a name, and one step that does nothing. The
+/// controller never gets to that step, see [`BACKFLUSH_ROUTINE`].
+pub fn backflush_entry() -> Routine {
     Routine {
         version: ROUTINE_FORMAT_VERSION,
         routine_type: RoutineType::Cleaning,
-        name: "Backflush".try_into().unwrap(),
+        name: "Backflush".into(),
         parameters: vec![],
         derived_parameters: vec![],
-        steps,
-        finally: vec![RoutineCommand::StopBrewing(group)],
-        // Timers only. A backflush must run on a machine stripped down for cleaning, which
-        // is exactly when the scale is off the drip tray.
+        steps: vec![RoutineStep {
+            entry_command: vec![],
+            exits: vec![RoutineExit::new(RoutineExitCondition::Always, RoutineStepExitType::Finished)],
+            description: Some("The machine's own backflush, the same as buttons 5 and 1".into()),
+        }],
+        finally: vec![],
         prerequisites: vec![],
         shot_annotations: vec![],
     }

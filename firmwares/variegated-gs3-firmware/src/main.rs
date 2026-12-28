@@ -119,7 +119,7 @@ use ads_measurement_coordinator::Ads124S08MeasurementCoordinator;
 use variegated_hal::SyncSendRawMutex;
 use variegated_controller_lib::dual_boiler_single_group::{DualBoilerSingleGroupController, DualBoilerSingleGroupPersistentConfiguration, OperatorWiring};
 use variegated_controller_lib::routine::{
-    create_backflush_routine, create_blind_basket_hydraulic_calibration_routine,
+    backflush_entry, create_blind_basket_hydraulic_calibration_routine,
     create_open_group_hydraulic_calibration_routine, RoutineRepository,
     SequentialStorageRoutineRepository,
 };
@@ -914,6 +914,13 @@ static mut FAULT_LOG: [u32; 6] = [0; 6];
 
 #[cortex_m_rt::exception]
 unsafe fn HardFault(ef: &cortex_m_rt::ExceptionFrame) -> ! {
+    // First of all, and a panic comes through here too: heaters, pump and valves off. The watchdog
+    // restarts the chip, but only after `WATCHDOG_TIMEOUT`, and until then a pin that was high
+    // would stay high. Not for core 1, which only draws and stores: a shot goes on without it.
+    if embassy_rp::pac::SIO.cpuid().read() == 0 {
+        variegated_hal::gpio::output_cutoff::all_off();
+    }
+
     const CFSR: *const u32 = 0xE000_ED28 as *const u32;
     const HFSR: *const u32 = 0xE000_ED2C as *const u32;
     const MMFAR: *const u32 = 0xE000_ED34 as *const u32;
@@ -1180,6 +1187,21 @@ fn main() -> ! {
     #[cfg(feature = "pwm-steam-valve")]
     let steam_solenoid_p = steam_solenoid_peripherals!(p);
     let usb_debug_p = usb_debug_peripherals!(p);
+
+    // What a crash has to switch off, see `HardFault`. Before anything gets to drive a pin.
+    {
+        use variegated_hal::gpio::output_cutoff::register;
+        register(&mechanism_p.pin_brew_he);
+        register(&mechanism_p.pin_service_he);
+        register(&mechanism_p.pin_group_solenoid);
+        register(&mechanism_p.pin_fill_solenoid);
+        register(&mechanism_p.pin_water_dispersal_solenoid);
+        register(&rotary_p.pin_rotary_pump_enable);
+        #[cfg(feature = "gear-pump")]
+        register(&pump_p.pin_speed);
+        #[cfg(feature = "pwm-steam-valve")]
+        register(&steam_solenoid_p.pin_steam_solenoid);
+    }
 
     let peripherals = MainTaskPeripherals {
         spi_p,
@@ -2847,8 +2869,8 @@ async fn main_task(
     );
     // Add internal routines (never persisted to flash)
     routine_repository.add_internal_routine(
-        RoutineIndex::Internal(0),
-        create_backflush_routine(SingleGroup.as_index(), DutyCycleType::new(50))
+        variegated_controller_lib::routine::BACKFLUSH_ROUTINE,
+        backflush_entry()
     ).await.unwrap();
     routine_repository.add_internal_routine(
         RoutineIndex::Internal(1),

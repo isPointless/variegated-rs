@@ -19,6 +19,7 @@ use variegated_controller_types::{
 };
 use crate::command::shot::RefusalReason;
 use crate::cup::LEAST_WEIGHT_G;
+use crate::routine::BACKFLUSH_ROUTINE;
 use crate::routine_prerequisites::has_volume_backup;
 use variegated_hal::gpio::coordinated_dual_heating_element::HeaterLine;
 use variegated_hal::Supervision;
@@ -672,6 +673,10 @@ impl<
         match command {
             MachineCommand::Operate(operation) => self.operate(operation).await,
             MachineCommand::SetMachineMode(mode) => self.switch_mode(mode).await,
+            // From the list, the web page or a schedule: the same backflush as on the buttons.
+            MachineCommand::RunRoutine(BACKFLUSH_ROUTINE, _) => {
+                self.start_procedure(Procedure::Backflush).await
+            }
             // Stopping a teach is what saves it.
             MachineCommand::CancelRoutine if self.teaching.is_some() => {
                 self.finish_button_teach(true).await;
