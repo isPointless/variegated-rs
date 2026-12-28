@@ -29,8 +29,10 @@ const USUAL_RAMP: Over = Over::Seconds(10);
 /// Pressures and flows in tenths. The pump stops by itself at 11.5 bar.
 const PRESSURE: Range<u16> = 5..110;
 const FLOW: Range<u16> = 5..99;
-/// Below 10% the pump may not turn.
-const DUTY: Range<u16> = 10..100;
+const DUTY: Range<u16> = 0..100;
+/// Slowest pump speed that surely turns. Below it there is only 0: a rest, with the group open so
+/// that the puck keeps its pressure. The boiler guard keeps the pump turning slowly then.
+const SLOWEST: u16 = 10;
 /// What a step may wait for. Lower than what it may ask for: "under 0.3 ml/s" is a fine end.
 const WAIT_PRESSURE: Range<u16> = 1..110;
 const WAIT_FLOW: Range<u16> = 1..99;
@@ -443,13 +445,13 @@ impl Editor {
             // A ramp that carried on from the step before now starts at a value of its own.
             Field::Value => {
                 step.carries_on = false;
-                step.value = clamped(step.value, by, value_range(step.target));
+                step.value = changed(step.value, by, step.target);
             }
             // No ramp is the same as one that ends where it starts. So `--` lies between ending
             // higher and ending lower, and both are one press away.
             Field::End => {
                 let to = step.ramp.map_or(step.value, |ramp| ramp.to);
-                let to = clamped(to, by, value_range(step.target));
+                let to = changed(to, by, step.target);
                 let over = step.ramp.map_or(self.usual_ramp, |ramp| ramp.over);
                 self.usual_ramp = over;
                 step.ramp = (starts_anywhere || to != step.value).then_some(Ramp { to, over });
@@ -734,6 +736,17 @@ const fn value_range(target: Target) -> Range<u16> {
         Target::Pressure => PRESSURE,
         Target::Flow => FLOW,
         Target::Duty => DUTY,
+    }
+}
+
+/// A step's value, one press on.
+fn changed(value: u16, by: i16, target: Target) -> u16 {
+    match clamped(value, by, value_range(target)) {
+        // A held button stops at the slowest speed first, before it goes to a rest.
+        0..SLOWEST if target == Target::Duty => {
+            if by > 0 || value > SLOWEST { SLOWEST } else { 0 }
+        }
+        value => value,
     }
 }
 
@@ -1108,6 +1121,17 @@ mod tests {
         assert_eq!(text(&editor), ["1P 9.0>--   F4.0", ""]);
         editor.handle(Edit::Change(1));
         assert_eq!(text(&editor), ["1P 9.0>9.1  F4.0", "RAMP OVER 15s"]);
+    }
+
+    #[test]
+    fn the_pump_can_rest_but_not_crawl() {
+        for (from, by, to) in [(11, -1, 10), (10, -1, 0), (0, 1, 10), (12, -5, 10), (12, -50, 10), (0, -1, 0)] {
+            assert_eq!(changed(from, by, Target::Duty), to, "{from} {by}");
+        }
+        assert_eq!(changed(12, -5, Target::Flow), 7);
+        let mut editor = edit(plan(Until::default(), &[step(Target::Duty, 0)]));
+        editor.handle(Edit::NextScreen);
+        assert_eq!(text(&editor)[0], "1D 0%");
     }
 
     #[test]
