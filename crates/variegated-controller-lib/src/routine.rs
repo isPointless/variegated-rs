@@ -188,10 +188,18 @@ pub struct RoutineExecutionContext<StateT, ConfigurationT> {
     /// Highest flow and pressure since the current step began. "Falls below" needs to know that
     /// the value was above it first.
     step_peak: StepPeak,
+    /// When water could first flow. `None` until then, and for a routine that doesn't brew.
+    group_opened_at: Option<Instant>,
 
     pub(crate) saved_state: StateT,
     pub(crate) saved_configuration: ConfigurationT,
 }
+
+/// How long after the group opens the boiler's own pressure may still be running out of it.
+///
+/// Heating builds pressure in a shut boiler. It drops away as soon as the group opens, and that
+/// is not the shot's pressure falling.
+const LEFTOVER_PRESSURE: Duration = Duration::from_secs(1);
 
 /// The highest flow and pressure of the group in one step.
 #[derive(Clone, Copy, Debug, Default)]
@@ -201,10 +209,12 @@ struct StepPeak {
 }
 
 impl StepPeak {
-    fn see(&mut self, status: &Status) {
+    fn see(&mut self, status: &Status, leftover_pressure: bool) {
         let Some(group) = status.group_statuses.values().next() else { return };
         self.flow = self.flow.max(group.input_flow_rate.unwrap_or(0.0));
-        self.pressure = self.pressure.max(group.pressure.unwrap_or(0.0));
+        if !leftover_pressure {
+            self.pressure = self.pressure.max(group.pressure.unwrap_or(0.0));
+        }
     }
 }
 
@@ -241,6 +251,7 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             cup: Default::default(),
             step_start_volume: 0.0,
             step_peak: StepPeak::default(),
+            group_opened_at: None,
             saved_state,
             saved_configuration,
         }
@@ -253,6 +264,15 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
         let now = Instant::now();
         self.execution_start_time = self.execution_start_time.map(|_| now);
         self.step_start_time = self.step_start_time.map(|_| now);
+        // What the boiler held while the group was shut says nothing about the shot.
+        self.group_opened_at = Some(now);
+        self.step_peak = StepPeak::default();
+    }
+
+    /// Take in this moment's flow and pressure for "falls below".
+    fn note_peak(&mut self, status: &Status) {
+        let leftover = self.group_opened_at.is_some_and(|at| at.elapsed() < LEFTOVER_PRESSURE);
+        self.step_peak.see(status, leftover);
     }
 
     /// The weight this shot ends on: the highest one any step waits for. `None` without one.
@@ -721,7 +741,7 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             self.cup.weigh(grams, shot_volume(status, *group));
         }
 
-        self.step_peak.see(status);
+        self.note_peak(status);
 
         // Check exit conditions
         let exits = self.routine.steps[self.current_step.unwrap()].exits.clone();
@@ -805,7 +825,7 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
         // What the step before it left behind counts: going from 9 bar down to 3, "falls below 4"
         // starts from above.
         self.step_peak = StepPeak::default();
-        self.step_peak.see(status);
+        self.note_peak(status);
         self.routine.steps[step].entry_command.iter()
             .map(|cmd| self.resolve_command(cmd, status))
             .collect()
@@ -2378,6 +2398,25 @@ mod shot_plan_engine_tests {
         context.step(&group_at(None, Some(2.0)), None);
         assert_eq!(context.current_step, Some(0));
         context.transition_to(0, &group_at(None, Some(9.0)));
+        context.step(&group_at(None, Some(3.0)), None);
+        assert_eq!(context.current_step, Some(1));
+    }
+
+    /// The boiler was still at 9 bar from heating when the button was pressed.
+    #[test]
+    fn pressure_from_before_the_shot_is_not_a_fall() {
+        let mut context = conditional(None, Some(When::Below(40)));
+        context.transition_to(0, &group_at(None, Some(9.0)));
+        context.restart_clocks();
+        for pressure in [9.0, 6.0, 1.0] {
+            context.step(&group_at(None, Some(pressure)), None);
+            assert_eq!(context.current_step, Some(0), "{pressure}");
+        }
+        // Past the first second it counts again. The test clock stands still, so say so.
+        context.group_opened_at = None;
+        context.step(&group_at(None, Some(1.0)), None);
+        assert_eq!(context.current_step, Some(0));
+        context.step(&group_at(None, Some(5.0)), None);
         context.step(&group_at(None, Some(3.0)), None);
         assert_eq!(context.current_step, Some(1));
     }
