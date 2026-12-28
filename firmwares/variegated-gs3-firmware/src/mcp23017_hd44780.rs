@@ -198,34 +198,23 @@ where
         Ok(())
     }
 
-    /// Override write_nibble_async for proper 4-bit operation
+    /// Send the display's wake-up command, whichever half byte is asked for.
+    ///
+    /// The library only comes here at the start of `init`, with 3, 3 and 2 at the right pauses for
+    /// waking a display on a four-wire bus. All eight wires are connected here, and on those the
+    /// display wants the same command three times: `0x30`, "listen to eight wires". That also gets
+    /// it out of any state a short loss of power left it in.
+    ///
+    /// Putting the half bytes on the lower wires, as this used to do, makes them "cursor home"
+    /// instead. That keeps the display busy for 1.5 ms, longer than the pause after it, and a busy
+    /// display ignores what comes next: the command that switches on its second row. It then
+    /// sometimes started with one row, at a much higher contrast.
     async fn write_nibble_async(
         &mut self,
         mode: RegisterSelectMode,
-        data: u8,
+        _half: u8,
     ) -> Result<(), Self::Err> {
-        // Set register select and write mode
-        self.set_register_select(mode);
-        self.set_rw(RWMode::Write);
-
-        // For 4-bit mode, write nibble to lower 4 bits of Port B
-        let nibble = data & 0x0F;
-        // Read current port state and update only lower 4 bits
-        let current_port_b = self.mcp23017.read_port_b().await.unwrap_or(0);
-        let new_port_b = (current_port_b & 0xF0) | nibble;
-        self.mcp23017.write_port_b(new_port_b).await?;
-        self.data_state = nibble;
-
-        // Enable pulse: set high, flush, delay, set low, flush
-        self.set_enable(true);
-        self.flush_async().await?;
-
-        // Short enable pulse delay
-        self.delay_us_async(2).await;
-
-        self.set_enable(false);
-        self.flush_async().await?;
-
-        Ok(())
+        const WAKE_UP: u8 = 0x30;
+        self.write_byte_async(mode, WAKE_UP).await
     }
 }
