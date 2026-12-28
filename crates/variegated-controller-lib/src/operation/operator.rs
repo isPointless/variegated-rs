@@ -120,6 +120,8 @@ pub struct Operator {
     previous_fault: Option<Fault>,
     alarm: Option<Warning>,
     shot: Option<Shot>,
+    /// See [`OperationStatus::shot_cut_short`]. Kept after the shot, for its summary.
+    shot_cut_short: bool,
     /// Since when the scale has been reporting without gaps.
     streaming_since: Option<u64>,
     hot_water_since: Option<u64>,
@@ -161,6 +163,7 @@ impl Operator {
             previous_fault: None,
             alarm: None,
             shot: None,
+            shot_cut_short: false,
             streaming_since: None,
             hot_water_since: None,
             filling_since: None,
@@ -301,6 +304,7 @@ impl Operator {
 
     pub fn shot_started(&mut self, without_scale: bool) {
         self.shot = Some(Shot { without_scale, ..Shot::default() });
+        self.shot_cut_short = false;
     }
 
     pub fn shot_ended(&mut self) {
@@ -334,6 +338,7 @@ impl Operator {
         self.run_startup(at);
         self.run_procedure(at, &mut orders);
         self.watch_shot(at, empty, &mut orders);
+        self.shot_cut_short |= orders.stop_shot;
         self.watch_hot_water(at, empty, &mut orders);
         // Nothing measures when the coffee boiler is full, and the steam boiler's level probe may
         // be the thing that is broken. So a forgotten fill ends by the clock.
@@ -546,6 +551,7 @@ impl Operator {
                 target_seconds: self.hot_water_limit(),
             }),
             shot_on_volume: self.shot.is_some_and(|shot| at.shot_uses_scale && shot.without_scale),
+            shot_cut_short: self.shot_cut_short,
             ..OperationStatus::default()
         };
         let first_start_open =
@@ -660,8 +666,14 @@ mod tests {
         operator.shot_ended();
         run(&mut operator, 600, 2_000, ready());
         assert_eq!(operator.status(&ready()).warnings.as_slice(), [Warning::NoPressure]);
+        assert!(operator.status(&ready()).shot_cut_short);
         operator.button_pressed(2_000);
         assert!(operator.status(&ready()).warnings.is_empty());
+        // The next one starts with a clean slate, and one that simply ends is not cut short.
+        operator.shot_started(false);
+        run(&mut operator, 2_000, 9_000, Situation { group_open: true, ..shot });
+        operator.shot_ended();
+        assert!(!operator.status(&ready()).shot_cut_short);
     }
 
     #[test]

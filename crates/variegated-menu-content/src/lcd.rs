@@ -364,8 +364,10 @@ impl Lcd<'_> {
         }
         let shot = self.status.get_group_status(0)?.previous_brew.as_ref()?;
         let tenths = shot.brew_time.as_millis() / 100;
+        // "Done" says that it went well, so not when the machine had to step in.
+        let title = if self.status.operation.shot_cut_short { "STOPPED" } else { "DONE" };
         Some(
-            LcdRows::text("DONE", &millilitres(shot.brew_input_volume))
+            LcdRows::text(title, &millilitres(shot.brew_input_volume))
                 .right(0, &format!("{}.{}s", tenths / 10, tenths % 10))
                 .right(1, &grams(shot.output_weight)),
         )
@@ -612,7 +614,7 @@ pub const fn warning_text(warning: Warning) -> (&'static str, &'static str) {
     match warning {
         Warning::TankEmpty => ("TANK EMPTY", ""),
         Warning::FillTimeout => ("FILL TIME-OUT", ""),
-        Warning::PumpStopped => ("PUMP STOPPED", ""),
+        Warning::PumpStopped => ("PUMP NOT STARTED", ""),
         Warning::OverPressure => ("OVER PRESSURE", ""),
         Warning::NoPressure => ("NO PRESSURE", ""),
         Warning::NotFilled => ("SYSTEM", "NOT FILLED"),

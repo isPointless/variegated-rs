@@ -927,7 +927,8 @@ export const OperationStatusSchema = struct({
   steam_heater_on: bool(),
   next_start: option(NextStartSchema),
   scale: option(ScaleStatusSchema),
-  shot_on_volume: bool()
+  shot_on_volume: bool(),
+  shot_cut_short: bool()
 });
 
 export const PeripheralStatusSchema = struct({

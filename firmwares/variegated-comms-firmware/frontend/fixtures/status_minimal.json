@@ -35,6 +35,7 @@
     "steam_heater_on": false,
     "next_start": null,
     "scale": null,
-    "shot_on_volume": false
+    "shot_on_volume": false,
+    "shot_cut_short": false
   }
 }

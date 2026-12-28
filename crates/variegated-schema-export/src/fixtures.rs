@@ -419,6 +419,7 @@ fn operation() -> OperationStatus {
             saved: true,
         }),
         shot_on_volume: true,
+        shot_cut_short: true,
     }
 }
 

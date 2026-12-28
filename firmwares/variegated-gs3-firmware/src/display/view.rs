@@ -613,11 +613,13 @@ pub fn panel_view<'a>(
         DisplayMode::PostBrew => {
             let previous = group.and_then(|g| g.previous_brew.as_ref());
             StateView::Post(PostView {
-                // Aborted is not distinguishable from complete in `PreviousBrewInfo`, so a
-                // manual stop reads as complete. Saying so plainly rather than guessing: the
-                // controller records how a shot ended only in the shot log, which this task
-                // cannot reach.
-                outcome: Outcome::Complete,
+                // Only for a shot the machine ended itself. Somebody pressing a button is how
+                // many good shots end, so that reads as complete.
+                outcome: if state.shared_state.status.operation.shot_cut_short {
+                    Outcome::Aborted
+                } else {
+                    Outcome::Complete
+                },
                 shot_seconds: previous
                     .map(|brew| brew.brew_time.as_secs_f32())
                     .unwrap_or(0.0),

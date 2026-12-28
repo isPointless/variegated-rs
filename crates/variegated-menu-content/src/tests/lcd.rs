@@ -203,6 +203,11 @@ fn the_summary_stays_ten_seconds_or_until_a_press() {
     let group = GroupStatus { previous_brew: Some(previous), ..GroupStatus::default() };
     let _ = status.group_statuses.insert(0, group);
     let panel = PanelSnapshot { last_press_ms: 100_000, ..Default::default() };
+    let mut failed = status.clone();
+    failed.operation.shot_cut_short = true;
+    let stopped = frame(&failed, &panel, ShotOutline::default(), 103_000);
+    shows(stopped, "STOPPED    27.4s", "38ml         36g");
+
     let at = |panel, now| frame(&status, panel, ShotOutline::default(), now);
     shows(at(&panel, 103_000), "DONE       27.4s", "38ml         36g");
     assert!(at(&panel, 110_000).row(0).starts_with('□'));

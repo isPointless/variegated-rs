@@ -378,6 +378,9 @@ pub struct OperationStatus {
     pub scale: Option<ScaleStatus>,
     /// The running shot counts in ml because its scale is missing.
     pub shot_on_volume: bool,
+    /// The machine ended the last shot itself: the pump failed, the tank ran empty or it took too
+    /// long. False when it reached its stop, or somebody pressed a button.
+    pub shot_cut_short: bool,
 }
 
 #[cfg(feature = "defmt")]
