@@ -12,7 +12,7 @@ pub const FILL_STARTS_MS: u64 = 2_000;
 pub const FILL_STOPS_MS: u64 = 2_000;
 /// Longest a normal fill may pump.
 pub const FILL_LIMIT_MS: u64 = 120_000;
-/// Longest a fill of an emptied boiler may pump.
+/// Longest the fill after a drain or a first start may pump. Any other keeps to the normal limit.
 pub const LONG_FILL_LIMIT_MS: u64 = 300_000;
 
 /// Whether the supply tank is empty.
@@ -107,7 +107,7 @@ impl FillControl {
         self.dry.reset();
     }
 
-    /// The boiler was emptied, or may never have been filled.
+    /// The boiler was emptied, or this is its first fill.
     pub fn expect_long_fill(&mut self) {
         self.long = true;
     }

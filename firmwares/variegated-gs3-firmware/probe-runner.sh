@@ -38,4 +38,6 @@ echo "Running binary: $@"
 # handler never executes and you get "Firmware exited unexpectedly: Exception" with one
 # unusable frame. Disabling the catch lets the handler run and report CFSR/BFAR/PC.
 # Remove this once the fault is diagnosed; the catch is a good default the rest of the time.
-exec probe-rs run --chip RP235x --protocol swd --probe "$PROBE_ID" --no-catch-hardfault "$@"
+# `--no-catch-reset`: the same catch, for resets. It holds the chip still whenever the watchdog
+# restarts it, and leaves it standing there if the laptop is asleep by then.
+exec probe-rs run --chip RP235x --protocol swd --probe "$PROBE_ID" --no-catch-hardfault --no-catch-reset "$@"

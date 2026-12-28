@@ -12,6 +12,7 @@
 //!   it is in.
 //! - The ml and weight of a step count from the start of the shot. Reaching the value of a later
 //!   step ends every step before it, which is a jump over them.
+//! - The ml next to a weight stop only counts when the shot has no scale.
 //! - What a step ramps over is its own: it counts from where the step starts, and concerns no
 //!   other step. When to go on is something else, and works as for any step. Without that it goes on
 //!   when the ramp is done.
@@ -24,7 +25,6 @@
 //! its own, a target or limit that is left out because it still holds, a separate last step that
 //! stops. What means something else is remembered: [`PlanStep::carries_on`],
 //! [`PlanStep::ignores_later`] and [`ShotPlan::tares`].
-//! - The ml next to a weight stop only counts when the shot has no scale.
 #![no_std]
 
 extern crate alloc;

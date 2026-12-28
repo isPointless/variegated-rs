@@ -126,6 +126,8 @@ impl<
             now,
             on: self.is_on(),
             brewing: self.group_brewing,
+            group_wanted: self.group_brewing
+                && self.configuration.ephemeral.group_brew_control_state.mode != GroupBrewControlMode::Off,
             routine: self.current_routine.is_some(),
             dispensing: self.water_tap_dispensing,
             other_use: self.service_action.is_some() || steaming,

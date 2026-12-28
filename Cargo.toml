@@ -198,7 +198,10 @@ embassy-usb = "0.6.0"
 
 # Logging / panic handling. defmt, defmt-rtt and panic-probe are a set.
 defmt = "1.1.1"
-defmt-rtt = "1.3.0"
+# `disable-blocking-mode`: a log line nobody reads is dropped. By default the probe switches the
+# firmware to waiting for its reader, and a laptop that goes to sleep with the log open then stops
+# the whole machine in the middle of whatever it was doing.
+defmt-rtt = { version = "1.3.0", features = ["disable-blocking-mode"] }
 log = "0.4.33"
 panic-probe = "1.0.0"
 

@@ -27,6 +27,8 @@ pub struct Situation {
     pub now: u64,
     pub on: bool,
     pub brewing: bool,
+    /// The running shot wants the group open. Not in a step that keeps it shut.
+    pub group_wanted: bool,
     /// The running shot is a routine with its own steps and stops.
     pub routine: bool,
     pub dispensing: bool,
@@ -72,8 +74,6 @@ pub struct Situation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Orders {
     pub stop_shot: bool,
-    /// The shot ran into the longest time any shot may take.
-    pub shot_took_too_long: bool,
     pub stop_hot_water: bool,
     /// End what the service menu has running.
     pub stop_service: bool,
@@ -90,6 +90,8 @@ pub struct Orders {
 #[derive(Clone, Copy, Debug, Default)]
 struct Shot {
     opened_at: Option<u64>,
+    /// The group has not been open yet, and the shot wants it to be.
+    waiting: bool,
     without_scale: bool,
     lost_scale: bool,
     expects_stream: bool,
@@ -141,14 +143,11 @@ impl Operator {
         record.settings.apply(OperatorSetting::HotWaterSeconds(hot_water_seconds));
         record.settings.apply(OperatorSetting::LightWhenHot(light_when_hot));
         let startup = StartupQuestions::new(record.first_start_answered);
-        let mut fill = FillControl::default();
-        // Nothing says how the machine was left when it lost power. It may have been emptied.
-        fill.expect_long_fill();
         Self {
             record,
             changed_at: None,
             tank: TankWatch::default(),
-            fill,
+            fill: FillControl::default(),
             heating: HeatingRules::default(),
             startup,
             procedures: Procedures::default(),
@@ -242,7 +241,7 @@ impl Operator {
 
     /// Whether a shot has to hold its steps because the group is not open yet.
     pub fn waiting_for_group(&self) -> bool {
-        self.shot.is_some_and(|shot| shot.opened_at.is_none())
+        self.shot.is_some_and(|shot| shot.waiting)
     }
 
     // ---- What the panel, the web page and schedules ask -------------------------------
@@ -303,7 +302,7 @@ impl Operator {
     }
 
     pub fn shot_started(&mut self, without_scale: bool) {
-        self.shot = Some(Shot { without_scale, ..Shot::default() });
+        self.shot = Some(Shot { without_scale, waiting: true, ..Shot::default() });
         self.shot_cut_short = false;
     }
 
@@ -482,9 +481,11 @@ impl Operator {
             shot.expects_stream = expects_stream;
             orders.group_opened = true;
         }
+        // A shot from the web page can begin with a step that keeps the group shut. Nothing opens
+        // it then, so waiting for that would be waiting forever.
+        shot.waiting = shot.opened_at.is_none() && at.group_wanted;
         if shot.opened_at.is_some_and(|opened| at.now.saturating_sub(opened) >= LONGEST_SHOT_MS) {
             orders.stop_shot = true;
-            orders.shot_took_too_long = true;
         }
         orders.stop_shot |= empty && !at.finish_run;
 
@@ -607,7 +608,6 @@ mod tests {
         for now in (from..to).step_by(100) {
             let orders = operator.tick(&Situation { now, ..situation });
             all.stop_shot |= orders.stop_shot;
-            all.shot_took_too_long |= orders.shot_took_too_long;
             all.stop_service |= orders.stop_service;
             all.stop_hot_water |= orders.stop_hot_water;
             all.switch_off |= orders.switch_off;
@@ -645,14 +645,41 @@ mod tests {
     fn a_shot_counts_from_the_moment_the_group_opens_and_ends_at_two_minutes() {
         let mut operator = operator();
         operator.shot_started(false);
-        let shot = Situation { brewing: true, ..ready() };
+        let shot = Situation { brewing: true, group_wanted: true, ..ready() };
         assert!(!run(&mut operator, 0, 1_000, shot).group_opened);
         assert!(operator.waiting_for_group());
         let open = Situation { group_open: true, ..shot };
         assert!(run(&mut operator, 1_000, 1_100, open).group_opened);
         let orders = run(&mut operator, 1_100, 121_000, open);
         assert!(!orders.group_opened && !orders.stop_shot);
-        assert!(run(&mut operator, 121_000, 121_100, open).shot_took_too_long);
+        assert!(run(&mut operator, 121_000, 121_100, open).stop_shot);
+    }
+
+    #[test]
+    fn a_shot_that_begins_with_the_group_shut_does_not_wait_for_it() {
+        let mut operator = operator();
+        operator.shot_started(false);
+        let shut = Situation { brewing: true, ..ready() };
+        run(&mut operator, 0, 1_000, shut);
+        assert!(!operator.waiting_for_group());
+        // The step that opens it does wait.
+        run(&mut operator, 1_000, 1_100, Situation { group_wanted: true, ..shut });
+        assert!(operator.waiting_for_group());
+    }
+
+    #[test]
+    fn a_fill_after_power_up_gets_two_minutes() {
+        let mut operator = operator();
+        let dry = Situation {
+            steam_dry: Some(true),
+            outputs: Outputs { pump: 255, fill: true, ..Outputs::default() },
+            ..ready()
+        };
+        run(&mut operator, 0, 120_000, dry);
+        assert!(operator.filling());
+        run(&mut operator, 120_000, 123_000, dry);
+        assert!(!operator.filling());
+        assert_eq!(operator.status(&dry).warnings.as_slice(), [Warning::FillTimeout]);
     }
 
     #[test]

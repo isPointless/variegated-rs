@@ -772,10 +772,9 @@ fn step_row(
     row: &mut Row,
     index: usize,
     step: &PlanStep,
-    start: Option<u16>,
+    from: Option<u16>,
     field: Field,
 ) -> Option<Range<usize>> {
-    let from = start;
     let mut blinking = None;
     let mut mark = |row: &Row, start: usize, of: Field| {
         if field == of {
