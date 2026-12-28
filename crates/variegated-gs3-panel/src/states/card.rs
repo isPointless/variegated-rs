@@ -6,7 +6,8 @@
 
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use u8g2_fonts::types::{HorizontalAlignment, VerticalPosition};
+use embedded_graphics::primitives::{self, PrimitiveStyle, Triangle};
+use u8g2_fonts::types::VerticalPosition;
 
 use crate::draw;
 use crate::geometry::Window;
@@ -20,6 +21,9 @@ const TEXT_BASELINE: i32 = 78;
 
 /// Between the two lines, for an overlay that comes over a card.
 pub const OVERLAY_FLOOR: i32 = 42;
+
+/// "Falls below", next to a plain `<`. None of the faces has it, so it is drawn.
+const FALLS: char = '\u{2198}';
 
 /// Draw a card.
 pub fn draw<D>(card: &Card<'_>, w: Window, target: &mut D) -> Result<(), D::Error>
@@ -41,20 +45,58 @@ where
     D: DrawTarget<Color = Rgb565>,
 {
     let y = w.at(0, baseline).y;
-    // An empty run draws nothing, and the layout test counts runs.
     if !line.left.is_empty() {
-        let at = Point::new(w.text_left(), y);
-        draw::run(face, format_args!("{}", line.left), at, VerticalPosition::Baseline, colour, target);
+        text(face, line.left, Point::new(w.text_left(), y), colour, target);
     }
     if !line.right.is_empty() {
-        draw::aligned(
-            face,
-            format_args!("{}", line.right),
-            Point::new(w.body_right(), y),
-            VerticalPosition::Baseline,
-            HorizontalAlignment::Right,
-            colour,
-            target,
-        );
+        let left = w.body_right() - text_width(face, line.right);
+        text(face, line.right, Point::new(left, y), colour, target);
     }
+}
+
+/// A run with the arrows drawn in their places.
+fn text<D>(face: &Face, text: &str, mut at: Point, colour: Rgb565, target: &mut D)
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    for (index, part) in text.split(FALLS).enumerate() {
+        if index > 0 {
+            arrow(face, at, colour, target);
+            at.x += arrow_width(face);
+        }
+        // An empty run draws nothing, and the layout test counts runs.
+        if !part.is_empty() {
+            at.x = draw::run(face, format_args!("{part}"), at, VerticalPosition::Baseline, colour, target);
+        }
+    }
+}
+
+fn text_width(face: &Face, text: &str) -> i32 {
+    let parts: i32 = text.split(FALLS).map(|part| draw::width(face, format_args!("{part}"))).sum();
+    parts + text.matches(FALLS).count() as i32 * arrow_width(face)
+}
+
+/// With a little air on both sides.
+fn arrow_width(face: &Face) -> i32 {
+    arrow_size(face) + 4
+}
+
+fn arrow_size(face: &Face) -> i32 {
+    face.ascent() * 3 / 5
+}
+
+/// From the upper left to the lower right, standing on the baseline.
+fn arrow<D>(face: &Face, at: Point, colour: Rgb565, target: &mut D)
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let size = arrow_size(face);
+    let tip = at + Point::new(size + 1, -1);
+    let stroke = PrimitiveStyle::with_stroke(colour, (face.ascent() / 8).max(2) as u32);
+    let middle = tip - Point::new(size / 4, size / 4);
+    let _ = primitives::Line::new(tip - Point::new(size, size), middle).into_styled(stroke).draw(target);
+    let head = size * 3 / 5;
+    let _ = Triangle::new(tip, tip - Point::new(head, 0), tip - Point::new(0, head))
+        .into_styled(PrimitiveStyle::with_fill(colour))
+        .draw(target);
 }

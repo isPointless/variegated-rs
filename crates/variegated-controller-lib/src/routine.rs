@@ -197,8 +197,8 @@ pub struct RoutineExecutionContext<StateT, ConfigurationT> {
 
 /// How long after the group opens the boiler's own pressure may still be running out of it.
 ///
-/// Heating builds pressure in a shut boiler. It drops away as soon as the group opens, and that
-/// is not the shot's pressure falling.
+/// Heating builds pressure in a shut boiler. It drops away as soon as the group opens, so until
+/// then no condition on pressure counts: "above 3 bar" would end a first step that has not begun.
 const LEFTOVER_PRESSURE: Duration = Duration::from_secs(1);
 
 /// The highest flow and pressure of the group in one step.
@@ -271,8 +271,13 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
 
     /// Take in this moment's flow and pressure for "falls below".
     fn note_peak(&mut self, status: &Status) {
-        let leftover = self.group_opened_at.is_some_and(|at| at.elapsed() < LEFTOVER_PRESSURE);
+        let leftover = self.pressure_is_leftover();
         self.step_peak.see(status, leftover);
+    }
+
+    /// Whether the pressure may still be the boiler's own, from before the group opened.
+    fn pressure_is_leftover(&self) -> bool {
+        self.group_opened_at.is_some_and(|at| at.elapsed() < LEFTOVER_PRESSURE)
     }
 
     /// The weight this shot ends on: the highest one any step waits for. `None` without one.
@@ -832,6 +837,17 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
     }
 
     fn state_condition_met(&self, state_condition: StateCondition, status: &Status) -> bool {
+        let on_pressure = matches!(
+            state_condition,
+            StateCondition::GroupPressureAbove(..)
+                | StateCondition::GroupPressureBelow(..)
+                | StateCondition::GroupPressureFallsBelow(..)
+                | StateCondition::BoilerPressureAbove(..)
+                | StateCondition::BoilerPressureBelow(..)
+        );
+        if on_pressure && self.pressure_is_leftover() {
+            return false;
+        }
         match state_condition {
             StateCondition::Brewing(idx) => status.get_group_status(idx).map_or(false, |s| s.is_brewing),
             StateCondition::NotBrewing(idx) => status.get_group_status(idx).map_or(false, |s| !s.is_brewing),
@@ -2372,7 +2388,7 @@ mod shot_plan_engine_tests {
 
     #[test]
     fn below_only_counts_after_it_was_above() {
-        let mut context = conditional(Some(When::Below(10)), None);
+        let mut context = conditional(Some(When::FallsBelow(10)), None);
         // The pump is only starting.
         for flow in [Some(0.0), Some(0.6), Some(4.0), None, Some(1.1)] {
             context.step(&group_at(flow, None), None);
@@ -2381,7 +2397,7 @@ mod shot_plan_engine_tests {
         context.step(&group_at(Some(0.9), None), None);
         assert_eq!(context.current_step, Some(1));
 
-        let mut context = conditional(None, Some(When::Below(40)));
+        let mut context = conditional(None, Some(When::FallsBelow(40)));
         context.step(&group_at(None, Some(2.0)), None);
         context.step(&group_at(None, Some(4.5)), None);
         assert_eq!(context.current_step, Some(0));
@@ -2392,7 +2408,7 @@ mod shot_plan_engine_tests {
     /// Each step looks at its own highest value, which includes where it started.
     #[test]
     fn below_starts_over_in_every_step() {
-        let mut context = conditional(None, Some(When::Below(40)));
+        let mut context = conditional(None, Some(When::FallsBelow(40)));
         context.transition_to(0, &group_at(None, Some(9.0)));
         context.transition_to(0, &group_at(None, Some(3.0)));
         context.step(&group_at(None, Some(2.0)), None);
@@ -2405,12 +2421,22 @@ mod shot_plan_engine_tests {
     /// The boiler was still at 9 bar from heating when the button was pressed.
     #[test]
     fn pressure_from_before_the_shot_is_not_a_fall() {
-        let mut context = conditional(None, Some(When::Below(40)));
+        let mut context = conditional(None, Some(When::FallsBelow(40)));
         context.transition_to(0, &group_at(None, Some(9.0)));
         context.restart_clocks();
         for pressure in [9.0, 6.0, 1.0] {
             context.step(&group_at(None, Some(pressure)), None);
             assert_eq!(context.current_step, Some(0), "{pressure}");
+        }
+        // Nor is it pressure that the shot has built.
+        for when in [When::Above(30), When::Below(40)] {
+            let mut context = conditional(None, Some(when));
+            context.restart_clocks();
+            context.step(&group_at(None, Some(3.5)), None);
+            assert_eq!(context.current_step, Some(0), "{when:?}");
+            context.group_opened_at = None;
+            context.step(&group_at(None, Some(3.5)), None);
+            assert_eq!(context.current_step, Some(1), "{when:?}");
         }
         // Past the first second it counts again. The test clock stands still, so say so.
         context.group_opened_at = None;

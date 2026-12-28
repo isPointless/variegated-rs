@@ -513,8 +513,8 @@ fn a_shot_that_only_the_web_page_can_edit_still_shows_where_it_stops() {
     let mut plan = ShotPlan::default_for(0);
     plan.stop = Until { seconds: None, millilitres: Some(80), grams: Some(36) };
     let mut routine = plan.to_routine("Web");
-    // Taring is something the plan screens don't have.
-    routine.steps[0].entry_command.insert(0, RoutineCommand::TareGroupScale(0));
+    // Closing the group for a rest is something the plan screens don't have.
+    routine.steps[0].entry_command[0] = RoutineCommand::SetGroupOff(0);
 
     let mut bench = Bench::new(&on());
     bench.open_teach();

@@ -329,6 +329,32 @@ fn a_shot_plan_with_its_value_blinking() {
     assert!(lit.row(1).contains("80ml"));
 }
 
+/// "Falls below" has a character of its own, and a plain `<` stays one.
+#[test]
+fn falling_below_is_an_arrow() {
+    use variegated_shot_plan::{ShotPlan, When};
+    let mut plan = ShotPlan::default_for(0);
+    plan.steps[0].flow = Some(When::FallsBelow(10));
+    plan.steps[0].pressure = Some(When::Below(105));
+    let mut editor = Editor::open(Some(&plan.to_routine("x")), 0).unwrap();
+    for _ in 0..3 {
+        editor.handle(variegated_shot_plan::Edit::NextScreen);
+    }
+    let front = Front::Plan { slot: 0, rows: PlanRows::of(&editor) };
+    let shown = on_panel(&machine(), PanelSnapshot { front, ..Default::default() });
+    assert_eq!(shown.row(0).trim_end(), "END:F\u{2198}1.0 P<10.5");
+}
+
+/// Steps from the web page mostly name their stop in the last one alone.
+#[test]
+fn the_stop_of_a_last_step_is_shown() {
+    use variegated_shot_plan::ShotPlan;
+    let mut plan = ShotPlan::default_for(0);
+    plan.stop = Default::default();
+    plan.steps[0].until.grams = Some(36);
+    assert_eq!(ShotOutline::of(&plan.to_routine("x")).stop.grams, Some(36));
+}
+
 #[test]
 fn warnings_flash_one_second_in_six_and_take_turns() {
     let mut status = machine();

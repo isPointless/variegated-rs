@@ -29,7 +29,7 @@ use variegated_controller_types::{
     PANEL_TIMEZONES,
 };
 use variegated_machine_menu::{editor_rows, list_rows, time_editor_rows, UnitStyle, COLUMNS};
-use variegated_shot_plan::{teach, ShotPlan, Until};
+use variegated_shot_plan::{teach, ShotPlan, Until, FALLS_BELOW};
 
 use crate::panel::front::{ClockEdit, ClockField, PlanRows, StoredStop};
 use crate::panel::{shot_summary_showing, Front, Message, PanelSnapshot};
@@ -45,11 +45,15 @@ pub const HEATER_ON: char = '\u{25A0}';
 /// Buttons 1 and 2 change the value behind this.
 pub const CHANGING: char = '\u{2022}';
 
+/// A value that has to fall below something, having been above it. Next to a plain `<`.
+pub const FALLS: char = '\u{2198}';
+
 /// The characters the display has to be taught, with their dots: eight rows of five.
-pub const GLYPHS: [(char, [u8; 8]); 3] = [
+pub const GLYPHS: [(char, [u8; 8]); 4] = [
     (HEATER_OFF, [0b00000, 0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111, 0b00000]),
     (HEATER_ON, [0b00000, 0b11111, 0b11111, 0b11111, 0b11111, 0b11111, 0b11111, 0b00000]),
     (CHANGING, [0b00000, 0b00000, 0b01110, 0b01110, 0b01110, 0b00000, 0b00000, 0b00000]),
+    (FALLS, [0b00000, 0b10000, 0b01000, 0b00101, 0b00011, 0b00111, 0b00000, 0b00000]),
 ];
 
 /// A warning shows for the last second of every six.
@@ -129,7 +133,7 @@ impl ShotOutline {
         Self {
             steps: routine.steps().len(),
             stop: match ShotPlan::from_routine(routine) {
-                Some(plan) => plan.stop,
+                Some(plan) => teach::stop_shown(&plan, routine),
                 // From the web page, and more than the panel can show. Its stop can be read all
                 // the same, unless it may have been given another one for just this run.
                 None if routine.parameters.is_empty() => teach::stop_of(routine),
@@ -458,6 +462,11 @@ impl Lcd<'_> {
 
     fn plan(&self, plan: &PlanRows) -> LcdRows {
         let mut rows = LcdRows::text(plan.row(0), plan.row(1));
+        for character in rows.rows.iter_mut().flatten() {
+            if *character == FALLS_BELOW {
+                *character = FALLS;
+            }
+        }
         if let Some((row, start, end)) = plan.blinking
             && self.dark()
         {

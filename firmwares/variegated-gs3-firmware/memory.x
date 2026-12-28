@@ -2,17 +2,15 @@ MEMORY {
     /*
      * The RP2350 has either external or internal flash.
      *
-     * This board carries 8 MiB. The 2 MiB below is a deliberately conservative
-     * declaration, not the hardware limit -- the line above used to read "2 MiB is a
-     * safe default here, although a Pico 2 has 4 MiB", which was upstream template
-     * text and got mistaken for a fact about this board when sizing a dependency.
+     * This board carries 8 MiB (U9 on the SoM, a W25Q64) and it holds nothing but the
+     * firmware. Settings, routines and schedules are on a second chip of the same type (U2), on
+     * its own SPI bus, so their addresses have nothing to do with this one.
      *
-     * So `region FLASH overflowed` here is a budget decision, not a wall: raising this
-     * is one line, and there is 6 MiB behind it. Note that the storage ranges are
-     * addressed separately -- routines at 0x0008_0000, schedules at 0x0040_0000 -- so
-     * raising this length is not free of interactions with them.
+     * The 4 MiB below is therefore a budget, not a wall: `region FLASH overflowed` asks whether
+     * the growth was meant. It was 2 MiB until the debug build passed that; the release build is
+     * some 150 kB smaller.
      */
-    FLASH : ORIGIN = 0x10000000, LENGTH = 2048K
+    FLASH : ORIGIN = 0x10000000, LENGTH = 4096K
     /*
      * RAM consists of 8 banks, SRAM0-SRAM7, with a striped mapping.
      * This is usually good for performance, as it distributes load on

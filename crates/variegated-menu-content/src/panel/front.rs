@@ -83,7 +83,7 @@ impl StoredStop {
     /// Where a stored shot stops, whether or not the panel can show the rest of it.
     pub fn of(routine: &Routine) -> Self {
         if let Some(plan) = ShotPlan::from_routine(routine) {
-            return plan.stop.into();
+            return variegated_shot_plan::teach::stop_shown(&plan, routine).into();
         }
         let stop = variegated_shot_plan::teach::stop_of(routine);
         if stop.is_never() { StoredStop::OnWeb } else { stop.into() }

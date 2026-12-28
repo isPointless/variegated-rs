@@ -899,9 +899,10 @@ fn machine_shots() -> Vec<Routine> {
     // pressure, and a later step's ml.
     let everything = ShotPlan {
         stop: until(Some(45), Some(60), Some(36)),
+        tares: true,
         steps: [
             PlanStep { limit: Some(30), until: until(None, Some(12), None), ..PlanStep::holding(Target::Flow, 35) },
-            PlanStep { until: until(Some(10), None, None), flow: Some(When::Below(10)), ..PlanStep::holding(Target::Duty, 0) },
+            PlanStep { until: until(Some(10), None, None), flow: Some(When::FallsBelow(10)), ..PlanStep::holding(Target::Duty, 0) },
             PlanStep { ramp: Some(Ramp { to: 90, over: Over::Seconds(8) }), limit: Some(40), ..PlanStep::holding(Target::Pressure, 20) },
             PlanStep { until: until(None, Some(40), Some(20)), pressure: Some(When::Above(95)), ..PlanStep::holding(Target::Pressure, 90) },
             PlanStep { ramp: Some(Ramp { to: 15, over: Over::Millilitres(12) }), limit: Some(90), ..PlanStep::holding(Target::Flow, 25) },

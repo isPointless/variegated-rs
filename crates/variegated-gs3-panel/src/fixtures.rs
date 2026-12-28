@@ -625,7 +625,7 @@ pub fn card(title: &'static str, text: &'static str) -> PanelView<'static> {
 pub fn all<'a>(
     trace: &'a ShotTrace,
     aborted: &'a ShotTrace,
-) -> [(&'static str, PanelView<'a>); 33] {
+) -> [(&'static str, PanelView<'a>); 36] {
     [
         ("6.1-off", off()),
         ("6.1-standby", standby()),
@@ -664,6 +664,9 @@ pub fn all<'a>(
         ("card-clock", card("SET CLOCK       ", "MON        15:07")),
         ("card-clock-dark", card("SET CLOCK       ", "           15:07")),
         ("card-taught", card("SAVED  38ml  27s", "4/4          20g")),
+        ("card-plan-list", card("1P 3.0b     >10s", "2P 9.0>4.0 >30ml")),
+        ("card-plan-target", card("2P 10.5>10.0F4.0", "RAMP OVER 250ml ")),
+        ("card-plan-continue", card("CNT:F\u{2198}1.0 P\u{2198}10.5", " 120s=110ml=110g")),
         ("card-warning", card("TANK EMPTY      ", "                ")),
     ]
 }

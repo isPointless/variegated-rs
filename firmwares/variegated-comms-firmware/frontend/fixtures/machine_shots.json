@@ -233,6 +233,9 @@
       {
         "entry_command": [
           {
+            "TareGroupScale": 0
+          },
+          {
             "SetGroupFlowRate": [
               0,
               {
@@ -836,7 +839,7 @@
           {
             "condition": {
               "StateConditionMet": {
-                "GroupPressureFallsBelow": [
+                "GroupPressureBelow": [
                   0,
                   {
                     "Static": 4.0
@@ -933,6 +936,9 @@
       {
         "entry_command": [
           {
+            "TareGroupScale": 0
+          },
+          {
             "SetGroupFlowRate": [
               0,
               {
@@ -1314,7 +1320,7 @@
           {
             "condition": {
               "StateConditionMet": {
-                "GroupPressureFallsBelow": [
+                "GroupPressureBelow": [
                   0,
                   {
                     "Static": 4.0

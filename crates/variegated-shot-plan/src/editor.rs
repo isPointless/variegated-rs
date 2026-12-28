@@ -162,17 +162,20 @@ impl Editor {
     pub fn open(stored: Option<&Routine>, button: usize) -> Option<Self> {
         let fallback = ShotPlan::default_for(button);
         match stored {
-            Some(stored) => Some(Self::new(ShotPlan::from_routine(stored)?, fallback, stored.clone())),
+            Some(stored) => {
+                let (plan, origins) = ShotPlan::read(stored)?;
+                Some(Self::new(plan, &origins, fallback, stored.clone()))
+            }
             None => {
                 let stored = fallback.to_routine(&button_shot_name(button));
-                Some(Self::new(fallback.clone(), fallback, stored))
+                Some(Self::new(fallback.clone(), &[0], fallback, stored))
             }
         }
     }
 
-    fn new(plan: ShotPlan, fallback: ShotPlan, stored: Routine) -> Self {
+    fn new(plan: ShotPlan, origins: &[usize], fallback: ShotPlan, stored: Routine) -> Self {
         Self {
-            origins: (0..plan.steps.len()).map(Some).collect(),
+            origins: origins.iter().copied().map(Some).collect(),
             stored,
             plan,
             fallback,
@@ -199,6 +202,11 @@ impl Editor {
         let mut routine = self.plan.to_routine(&self.stored.name);
         routine.routine_type = self.stored.routine_type;
         routine.shot_annotations = self.stored.shot_annotations.clone();
+        // Asking for a scale first is something the web page can choose for any weight.
+        let weighs = self.plan.steps.iter().any(|step| step.until.grams.is_some());
+        if weighs && routine.prerequisites.is_empty() {
+            routine.prerequisites = self.stored.prerequisites.clone();
+        }
         for (step, origin) in routine.steps.iter_mut().zip(&self.origins) {
             let Some(stored) = origin.and_then(|index| self.stored.steps.get(index)) else { continue };
             step.description = stored.description.clone();
@@ -230,6 +238,7 @@ impl Editor {
             Edit::Previous => return self.previous(),
             Edit::Save => return self.save(),
         }
+        self.plan.settle();
         Outcome::Editing
     }
 
@@ -361,15 +370,13 @@ impl Editor {
 
     fn add(&mut self) {
         let last = self.plan.steps.len() - 1;
-        let before = self.plan.steps[last];
-        // The step that was last may have run until the end of the shot. Now it cannot. One with a
-        // ramp goes on when that is done.
-        let open_ended = before.is_open_ended() && before.ramp.is_none();
-        if self.plan.needs_an_end(last) || open_ended {
+        // The step that was last may have run until the end of the shot. Now it cannot.
+        if !self.plan.says_when(last) {
             self.adding = true;
             return self.ask_for_an_end(last);
         }
         self.adding = false;
+        let before = self.plan.steps[last];
         let value = before.ramp.map_or(before.value, |ramp| ramp.to);
         let step = PlanStep { limit: before.limit, ..PlanStep::holding(before.target, value) };
         if self.plan.steps.push(step).is_ok() {
@@ -418,6 +425,7 @@ impl Editor {
     }
 
     fn change_target(&mut self, index: usize, by: i16) {
+        let starts_anywhere = self.plan.start_of(index).is_none();
         let step = &mut self.plan.steps[index];
         match self.field {
             Field::Target => {
@@ -432,7 +440,11 @@ impl Editor {
                 step.ramp = None;
                 step.limit = Some(if step.target == Target::Pressure { 40 } else { 90 });
             }
-            Field::Value => step.value = clamped(step.value, by, value_range(step.target)),
+            // A ramp that carried on from the step before now starts at a value of its own.
+            Field::Value => {
+                step.carries_on = false;
+                step.value = clamped(step.value, by, value_range(step.target));
+            }
             // No ramp is the same as one that ends where it starts. So `--` lies between ending
             // higher and ending lower, and both are one press away.
             Field::End => {
@@ -440,8 +452,10 @@ impl Editor {
                 let to = clamped(to, by, value_range(step.target));
                 let over = step.ramp.map_or(self.usual_ramp, |ramp| ramp.over);
                 self.usual_ramp = over;
-                step.ramp = (to != step.value).then_some(Ramp { to, over });
+                step.ramp = (starts_anywhere || to != step.value).then_some(Ramp { to, over });
             }
+            // A ramp over ml needs a value to start from.
+            Field::OverWhat if starts_anywhere => {}
             Field::OverWhat => {
                 if let Some(ramp) = &mut step.ramp {
                     // The number stays, as far as it can.
@@ -524,7 +538,7 @@ impl Editor {
             }
             Screen::Target(index) => {
                 let step = &self.plan.steps[index];
-                blinking = step_row(&mut top, index, step, self.field).map(|columns| (0, columns));
+                blinking = step_row(&mut top, index, step, self.plan.start_of(index), self.field).map(|columns| (0, columns));
                 if let Some(ramp) = &step.ramp {
                     blinking = blinking.or(ramp_row(&mut bottom, ramp.over, self.field));
                 }
@@ -572,7 +586,7 @@ impl Editor {
             (" ", "", reason.as_str(), more),
             ("", "", reason.as_str(), more),
         ] {
-            let mut row = short_step(line, step, gap);
+            let mut row = self.short_step(line, step, gap);
             let width = lead.len() + reason.len() + more.len();
             if width == 0 {
                 return row;
@@ -583,7 +597,7 @@ impl Editor {
                 return row;
             }
         }
-        let mut row = short_step(line, step, "");
+        let mut row = self.short_step(line, step, "");
         let _ = write!(row, "{:>1$}", "+", ROW_WIDTH - row.len());
         row
     }
@@ -624,11 +638,33 @@ impl Editor {
         (found.into_iter().next().unwrap_or_default(), more)
     }
 
+    /// The start of a list row: `1P 3.0b`, `2P 9.0>4.0`.
+    fn short_step(&self, index: usize, step: &PlanStep, gap: &str) -> Row {
+        let mut row = Row::new();
+        let _ = write!(row, "{}{}{gap}", index + 1, step.target.letter());
+        write_start(&mut row, step.target, self.plan.start_of(index));
+        match step.ramp {
+            Some(ramp) => {
+                let _ = row.push('>');
+                write_value(&mut row, step.target, ramp.to);
+            }
+            // A flow has no unit here: "ml/s" doesn't fit, and the letter already says it.
+            None => {
+                let _ = row.push_str(match step.target {
+                    Target::Pressure => "b",
+                    Target::Flow => "",
+                    Target::Duty => "%",
+                });
+            }
+        }
+        row
+    }
+
     /// Put `EDIT` or `DELETE` where the reason was.
     fn choice_row(&self, row: &mut Row, choice: Choice) -> Range<usize> {
         let word = if choice == Choice::Edit { "EDIT" } else { "DELETE" };
         let step = &self.plan.steps[self.line];
-        *row = short_step(self.line, step, " ");
+        *row = self.short_step(self.line, step, " ");
         if row.len() + 1 + word.len() > ROW_WIDTH {
             // Which step it is matters here, not the whole of it.
             row.truncate(2);
@@ -636,28 +672,6 @@ impl Editor {
         let _ = write!(row, "{:>1$}", word, ROW_WIDTH - row.len());
         ROW_WIDTH - word.len()..ROW_WIDTH
     }
-}
-
-/// The start of a list row: `1P 3.0b`, `2P 9.0>4.0`.
-fn short_step(index: usize, step: &PlanStep, gap: &str) -> Row {
-    let mut row = Row::new();
-    let _ = write!(row, "{}{}{gap}", index + 1, step.target.letter());
-    write_value(&mut row, step.target, step.value);
-    match step.ramp {
-        Some(ramp) => {
-            let _ = row.push('>');
-            write_value(&mut row, step.target, ramp.to);
-        }
-        // A flow has no unit here: "ml/s" doesn't fit, and the letter already says it.
-        None => {
-            let _ = row.push_str(match step.target {
-                Target::Pressure => "b",
-                Target::Flow => "",
-                Target::Duty => "%",
-            });
-        }
-    }
-    row
 }
 
 /// `CNT:F<1.0 P>10.5`, with `--` for one that is off. Returns the columns of the blinking value.
@@ -694,13 +708,15 @@ fn conditions_row(row: &mut Row, name: &str, step: &PlanStep, field: Field) -> O
     blinking
 }
 
-/// Off, below, above and round again.
+/// Off, falls below, below, above and round again. The one that is nearly always meant comes first.
 fn other_side(when: Option<When>, by: i16, usual: u16) -> Option<When> {
     match (when, by > 0) {
-        (None, true) => Some(When::Below(usual)),
+        (None, true) => Some(When::FallsBelow(usual)),
+        (Some(When::FallsBelow(value)), true) => Some(When::Below(value)),
         (None, false) => Some(When::Above(usual)),
         (Some(When::Below(value)), true) => Some(When::Above(value)),
         (Some(When::Above(value)), false) => Some(When::Below(value)),
+        (Some(When::Below(value)), false) => Some(When::FallsBelow(value)),
         (Some(_), _) => None,
     }
 }
@@ -709,6 +725,7 @@ fn moved(when: Option<When>, by: i16, range: Range<u16>) -> Option<When> {
     when.map(|when| match when {
         When::Above(value) => When::Above(clamped(value, by, range)),
         When::Below(value) => When::Below(clamped(value, by, range)),
+        When::FallsBelow(value) => When::FallsBelow(clamped(value, by, range)),
     })
 }
 
@@ -742,8 +759,10 @@ fn step_row(
     row: &mut Row,
     index: usize,
     step: &PlanStep,
+    start: Option<u16>,
     field: Field,
 ) -> Option<Range<usize>> {
+    let from = start;
     let mut blinking = None;
     let mut mark = |row: &Row, start: usize, of: Field| {
         if field == of {
@@ -757,7 +776,7 @@ fn step_row(
     let _ = row.push(' ');
 
     let start = row.len();
-    write_value(row, step.target, step.value);
+    write_start(row, step.target, from);
     mark(row, start, Field::Value);
     let _ = row.push('>');
     let start = row.len();
@@ -784,6 +803,16 @@ fn step_row(
     let _ = row.push_str(&limit);
     mark(row, start, Field::Limit);
     blinking
+}
+
+/// `--` for a ramp that starts from wherever the machine is.
+fn write_start(row: &mut Row, target: Target, start: Option<u16>) {
+    match start {
+        Some(value) => write_value(row, target, value),
+        None => {
+            let _ = row.push_str("--");
+        }
+    }
 }
 
 fn write_value<const N: usize>(row: &mut heapless::String<N>, target: Target, stored: u16) {
@@ -1003,30 +1032,30 @@ mod tests {
         editor.handle(Edit::Next);
         press(&mut editor, 3, Edit::Next);
         editor.handle(Edit::Change(1));
-        assert_eq!(text(&editor)[0], "CNT:F<1.0 P--");
+        assert_eq!(text(&editor)[0], "CNT:F\\1.0 P--");
         editor.handle(Edit::Next);
         editor.handle(Edit::Change(5));
         editor.handle(Edit::Next);
         editor.handle(Edit::Change(-1));
         editor.handle(Edit::Next);
         editor.handle(Edit::Change(75));
-        assert_eq!(text(&editor), ["CNT:F<1.5 P>10.5", " --s   --ml  --g"]);
-        assert_eq!(editor.rows().dark().text[0].as_str(), "CNT:F<1.5 P>    ");
+        assert_eq!(text(&editor), ["CNT:F\\1.5 P>10.5", " --s   --ml  --g"]);
+        assert_eq!(editor.rows().dark().text[0].as_str(), "CNT:F\\1.5 P>    ");
         editor.handle(Edit::Next);
         assert_eq!(editor.screen(), Screen::Target(1));
         let first = editor.plan().steps[0];
-        assert_eq!((first.flow, first.pressure), (Some(When::Below(15)), Some(When::Above(105))));
+        assert_eq!((first.flow, first.pressure), (Some(When::FallsBelow(15)), Some(When::Above(105))));
         assert_eq!(editor.handle(Edit::Save), Outcome::Save);
     }
 
     #[test]
-    fn off_below_and_above_go_round() {
+    fn off_falling_below_and_above_go_round() {
         let mut now = None;
-        for expected in [Some(When::Below(10)), Some(When::Above(10)), None] {
+        for expected in [Some(When::FallsBelow(10)), Some(When::Below(10)), Some(When::Above(10)), None] {
             now = other_side(now, 1, 10);
             assert_eq!(now, expected);
         }
-        for expected in [Some(When::Above(10)), Some(When::Below(10)), None] {
+        for expected in [Some(When::Above(10)), Some(When::Below(10)), Some(When::FallsBelow(10)), None] {
             now = other_side(now, -1, 10);
             assert_eq!(now, expected);
         }
@@ -1236,5 +1265,72 @@ mod tests {
         let mut editor = editor();
         editor.handle(Edit::Next);
         assert_eq!(editor.rows().dark().text[1].as_str(), " --s         --g");
+    }
+
+    /// Preparation, a tare, a limit said once, a ramp from "the current target": a shot as the web
+    /// page makes it, changed on the machine.
+    #[test]
+    fn a_web_shot_keeps_its_ways() {
+        use variegated_controller_types::*;
+        let value = ParameterValue::Static;
+        let step = |entry_command: &[RoutineCommand], condition, then, text: &str| RoutineStep {
+            entry_command: entry_command.to_vec(),
+            exits: vec![RoutineExit::new(condition, then)],
+            description: Some(text.to_string()),
+        };
+        let next = RoutineStepExitType::NextStep;
+        let to_four = RoutineCommand::SetGroupPressureWithTransition(
+            0,
+            value(4.0),
+            value(15.0),
+            TransitionOrigin::CurrentTarget,
+        );
+        let mut web = plan(Until::default(), &[PlanStep::holding(Target::Pressure, 90)]).to_routine("Turbo");
+        web.steps = vec![
+            step(&[RoutineCommand::TareGroupScale(0)], RoutineExitCondition::Always, next, "Tare"),
+            step(
+                &[RoutineCommand::StartBrewing(0), RoutineCommand::SetGroupPressure(0, value(9.0))],
+                RoutineExitCondition::After(value(10.0)),
+                next,
+                "Fill",
+            ),
+            step(
+                &[to_four],
+                RoutineExitCondition::StateConditionMet(StateCondition::OutputWeightAbove(0, value(36.0))),
+                RoutineStepExitType::Finished,
+                "Fall",
+            ),
+        ];
+        let mut editor = Editor::open(Some(&web), 1).unwrap();
+        assert_eq!(postcard::to_allocvec(&editor.routine()), postcard::to_allocvec(&web));
+        editor.handle(Edit::NextScreen);
+        assert_eq!(text(&editor), ["1P 9.0b     >10s", "2P 9.0>4.0  >36g"]);
+        editor.handle(Edit::NextScreen);
+        editor.handle(Edit::Next);
+        editor.handle(Edit::Change(-10));
+        editor.handle(Edit::NextScreen);
+        assert_eq!(text(&editor)[1], " 10s   --ml  --g", "it never looked at the 36 g");
+        editor.handle(Edit::NextScreen);
+        assert_eq!(text(&editor)[0], "2P 8.0>4.0  >36g");
+        // A last step may end on weight alone, like the shot itself.
+        assert_eq!(editor.handle(Edit::Save), Outcome::Save);
+        let saved = editor.routine();
+        assert_eq!(saved.steps[0].entry_command[0], RoutineCommand::TareGroupScale(0));
+        assert_eq!(saved.steps[1].entry_command[0], web.steps[2].entry_command[0], "still carries on");
+        assert_eq!(saved.steps[0].exits.len(), 1);
+        let texts: std::vec::Vec<_> = saved.steps.iter().map(|step| step.description.as_deref()).collect();
+        assert_eq!(texts, [Some("Fill"), Some("Fall")]);
+
+        // Without a step to carry on from, it starts from wherever the machine is.
+        editor.show_line(0);
+        editor.handle(Edit::Next);
+        editor.handle(Edit::Change(1));
+        editor.handle(Edit::Next);
+        assert_eq!(text(&editor)[0], "1P -->4.0   >36g");
+        assert!(editor.routine().steps[0].entry_command.contains(&RoutineCommand::TareGroupScale(0)));
+        editor.handle(Edit::NextScreen);
+        editor.handle(Edit::Next);
+        editor.handle(Edit::Change(10));
+        assert_eq!(text(&editor), ["1P 5.0>4.0   F--", "RAMP OVER 15s"]);
     }
 }

@@ -100,6 +100,11 @@ pub fn with_stop(routine: &Routine, stop: Until) -> Option<Routine> {
     Some(taught)
 }
 
+/// Where a plan stops, for showing: a shot from the web page mostly says so in its last step alone.
+pub fn stop_shown(plan: &crate::ShotPlan, routine: &Routine) -> Until {
+    if plan.stop.is_never() { stop_of(routine) } else { plan.stop }
+}
+
 /// Where the whole shot stops, as far as that is a time, ml or weight since its start. Also for a
 /// shot the panel can't show the rest of.
 ///
@@ -287,7 +292,7 @@ mod tests {
         let program = PlanStep { ramp: Some(Ramp { to: 60, over: Over::Seconds(5) }), ..timed };
         let old = Until { seconds: Some(40), millilitres: Some(80), grams: Some(36) };
         for last in [timed, program] {
-            let mut plan = ShotPlan { stop: old, steps: Default::default() };
+            let mut plan = ShotPlan { stop: old, ..Default::default() };
             let _ = plan.steps.push(timed);
             let _ = plan.steps.push(last);
             let routine = plan.to_routine("Button 1");
