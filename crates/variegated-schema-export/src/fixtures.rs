@@ -591,6 +591,7 @@ fn machine_commands() -> Vec<MachineCommand> {
             SetServiceAction(_) => {}
             TakeOverRoutine => {}
             Operate(_) => {}
+            SetGroupFlowSensorCalibration(..) => {}
         }
     }
 
@@ -843,6 +844,7 @@ fn machine_commands() -> Vec<MachineCommand> {
         SetServiceAction(Some(variegated_controller_types::ServiceAction::OpenTeaSolenoid)),
         TakeOverRoutine,
         Operate(Operation::Set(OperatorSetting::LightWhenHot(PanelLight::Breathing))),
+        SetGroupFlowSensorCalibration(0, Some(2930.0)),
     ]
 }
 
@@ -869,6 +871,8 @@ fn operations() -> Vec<Operation> {
         Set(OperatorSetting::LightWhenHeating(PanelLight::Breathing)),
         Set(OperatorSetting::LightWhenHot(PanelLight::On)),
         Set(OperatorSetting::HotWaterSeconds(30)),
+        Set(OperatorSetting::ReleaseIdleScale(false)),
+        Set(OperatorSetting::ScaleIdleMinutes(10)),
         StartProcedure(Procedure::Backflush),
         AdvanceProcedure,
         StepProcedureBack,

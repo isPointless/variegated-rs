@@ -40,6 +40,16 @@
     }
   },
   {
+    "Set": {
+      "ReleaseIdleScale": false
+    }
+  },
+  {
+    "Set": {
+      "ScaleIdleMinutes": 10
+    }
+  },
+  {
     "StartProcedure": "Backflush"
   },
   "AdvanceProcedure",

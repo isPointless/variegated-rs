@@ -394,6 +394,9 @@ pub struct DualBoilerSingleGroupController<
 
     /// Where this loop reports its own health. See [`Self::with_checkin`].
     checkin: variegated_checkin::CheckinHandle,
+    /// Where the flow meter reads its calibration. Kept equal to the stored setting on every
+    /// pass, so a change or a reset applies at once. `None` leaves the meter on its own figure.
+    flow_meter_calibration: Option<&'static variegated_hal::flow_meter::FlowMeterCalibration>,
 }
 
 impl<
@@ -623,6 +626,7 @@ impl<
             input_volume: None,
             heater_settings_sent: None,
             checkin: variegated_checkin::CheckinHandle::none(),
+            flow_meter_calibration: None,
         }
     }
 
@@ -634,6 +638,15 @@ impl<
     /// slot, and this reports strictly more than the wrapper would.
     pub fn with_checkin(mut self, checkin: variegated_checkin::CheckinHandle) -> Self {
         self.checkin = checkin;
+        self
+    }
+
+    /// Run the flow meter from the stored calibration. See the field.
+    pub fn with_flow_meter_calibration(
+        mut self,
+        calibration: &'static variegated_hal::flow_meter::FlowMeterCalibration,
+    ) -> Self {
+        self.flow_meter_calibration = Some(calibration);
         self
     }
 
@@ -954,6 +967,10 @@ impl<
 
             // What may heat, fill and pump in this pass, and whatever has to stop.
             self.run_operator().await;
+
+            if let Some(calibration) = self.flow_meter_calibration {
+                calibration.set(self.configuration.persistent.group.flow_sensor_pulses_per_liter);
+            }
 
             let next_pid_update = Instant::now();
             let delta_t = (next_pid_update - last_pid_update).as_millis() as f32;

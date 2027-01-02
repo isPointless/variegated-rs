@@ -52,6 +52,11 @@ pub trait ConfigurationAccess {
         index: GroupIndex,
     ) -> Option<&mut variegated_controller_types::BrewActions>;
 
+    /// A group's flow meter calibration, in pulses per litre, where the machine runs its meter
+    /// from it. `None` where the meter's figure is fixed in the firmware: storing a value there
+    /// would show a calibration that does nothing.
+    fn flow_sensor_calibration_mut(&mut self, index: GroupIndex) -> Option<&mut Option<f32>>;
+
     /// The machine-wide settings: the heating-element interlock and the empty-tank policy.
     ///
     /// **Not an `Option`, unlike its indexed neighbours.** Every machine has machine-wide

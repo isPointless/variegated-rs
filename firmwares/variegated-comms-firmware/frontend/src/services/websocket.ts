@@ -745,6 +745,14 @@ export class WebSocketService {
    * `actions` is the bitfield from `utils/brewActions`, not a list: the firmware stores it in
    * one byte and the schema carries it as a newtype over `u8`.
    */
+  /** Pulses per litre of the group's flow meter, or `null` for the firmware's figure. */
+  setGroupFlowSensorCalibration(groupIndex: number, pulsesPerLiter: number | null): void {
+    this.sendMachineCommand({
+      type: 'SetGroupFlowSensorCalibration',
+      value: [groupIndex, pulsesPerLiter]
+    });
+  }
+
   setGroupBrewActions(groupIndex: number, actions: number): void {
     this.sendMachineCommand({
       type: 'SetGroupBrewActions',

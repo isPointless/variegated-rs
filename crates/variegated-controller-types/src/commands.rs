@@ -409,6 +409,15 @@ pub enum MachineCommand {
     ///
     /// Appended last, as every variant here has to be: postcard sends the position, not the name.
     Operate(crate::operation::Operation),
+
+    /// How many pulses of the group's flow meter make a litre, or `None` for the firmware's
+    /// own figure. Measured by the owner, with a scale; see the web page's calibration.
+    ///
+    /// **Appended, not inserted**, for the reason [`Self::ControlScaleTimer`] gives above.
+    ///
+    /// Applied at once and saved immediately. Refused by a machine whose meter is fixed in its
+    /// firmware, rather than stored where it would do nothing.
+    SetGroupFlowSensorCalibration(GroupIndex, Option<f32>),
 }
 
 impl MachineCommand {
@@ -493,6 +502,7 @@ impl MachineCommand {
             MachineCommand::SetServiceAction(_) => "SetServiceAction",
             MachineCommand::TakeOverRoutine => "TakeOverRoutine",
             MachineCommand::Operate(_) => "Operate",
+            MachineCommand::SetGroupFlowSensorCalibration(_, _) => "SetGroupFlowSensorCalibration",
         }
     }
 }
@@ -589,6 +599,9 @@ impl defmt::Format for MachineCommand {
             MachineCommand::SetServiceAction(action) => defmt::write!(f, "SetServiceAction({:?})", action),
             MachineCommand::TakeOverRoutine => defmt::write!(f, "TakeOverRoutine"),
             MachineCommand::Operate(operation) => defmt::write!(f, "Operate({})", operation),
+            MachineCommand::SetGroupFlowSensorCalibration(group, pulses) => {
+                defmt::write!(f, "SetGroupFlowSensorCalibration({}, {:?})", group, pulses)
+            }
         }
     }
 }

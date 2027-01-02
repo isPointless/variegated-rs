@@ -1011,6 +1011,19 @@ pub trait MachineCommandContext<'a>: 'a + crate::command::pump::PumpLoopContext 
             // ---- Service operations ----
             MachineCommand::SetServiceAction(action) => self.set_service_action(action).await,
             MachineCommand::Operate(operation) => self.operate(operation).await,
+            MachineCommand::SetGroupFlowSensorCalibration(index, pulses_per_liter) => {
+                // A figure that is no number, or not above zero, is the firmware's own.
+                let value = pulses_per_liter.filter(|value| value.is_finite() && *value > 0.0);
+                let Some(slot) = self.configuration_mut().flow_sensor_calibration_mut(index) else {
+                    log_warn!("SetGroupFlowSensorCalibration: no calibratable meter on group {}", index);
+                    return;
+                };
+                if *slot == value {
+                    return;
+                }
+                *slot = value;
+                self.save_persistent_configuration().await;
+            }
 
             // ---- The rest ----
             MachineCommand::UpdateCommsStatus(status) => self.set_comms_status(status),

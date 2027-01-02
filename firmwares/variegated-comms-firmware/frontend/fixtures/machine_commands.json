@@ -671,5 +671,11 @@
         "LightWhenHot": "Breathing"
       }
     }
+  },
+  {
+    "SetGroupFlowSensorCalibration": [
+      0,
+      2930.0
+    ]
   }
 ]

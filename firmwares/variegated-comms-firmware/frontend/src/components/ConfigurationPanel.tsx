@@ -31,6 +31,7 @@ import { PumpConfigurationEditor } from './PumpConfigurationEditor';
 import { ControlCurveEditor } from './ControlCurveEditor';
 import { BoilerControlEditor } from './BoilerControlEditor';
 import { GroupControlEditor } from './GroupControlEditor';
+import { FlowCalibrationEditor } from './FlowCalibrationEditor';
 import { BrewActionsEditor } from './BrewActionsEditor';
 import { getWebSocketService } from '../services/websocket';
 
@@ -159,6 +160,7 @@ const ConfigurationPanelComponent = ({ configuration }: ConfigurationPanelProps)
           boiler_control: 'Boiler Control',
           group_control: 'Group Control',
           brew_actions: 'Brew Actions',
+          flow_calibration: 'Flow Meter Calibration',
           empty_tank_interlock: 'Empty Tank Interlock',
           tank_thresholds: 'Level Thresholds'
         };
@@ -500,8 +502,8 @@ const ConfigurationPanelComponent = ({ configuration }: ConfigurationPanelProps)
       | KalmanParameters
       | TankConfiguration
       | EmptyTankInterlock
-      // The brew-action set, as the bitfield the firmware stores. The only editor here whose
-      // whole value is a scalar, which is why it is the only `number` in this union.
+      // The brew-action set, as the bitfield the firmware stores, and the flow meter's pulses
+      // per litre (`null`: the firmware's figure). The two editors whose value is a scalar.
       | number
       | null;
 
@@ -570,6 +572,12 @@ const ConfigurationPanelComponent = ({ configuration }: ConfigurationPanelProps)
           }
         );
         sent('Brew control change');
+        return;
+      }
+
+      if (navigation.parameterCategory === 'flow_calibration' && navigation.entityKey !== null) {
+        ws.setGroupFlowSensorCalibration(navigation.entityKey, data as number | null);
+        sent('Flow meter calibration');
         return;
       }
 
@@ -785,6 +793,15 @@ const ConfigurationPanelComponent = ({ configuration }: ConfigurationPanelProps)
         if (!entityConfig) break;
 
         switch (navigation.parameterCategory) {
+          case 'flow_calibration':
+            editor = (
+              <FlowCalibrationEditor
+                pulsesPerLiter={entityConfig.flow_sensor_pulses_per_liter ?? null}
+                onSave={handleSaveWrapper}
+                onCancel={handleCancel}
+              />
+            );
+            break;
           case 'brew_actions':
             editor = (
               <BrewActionsEditor

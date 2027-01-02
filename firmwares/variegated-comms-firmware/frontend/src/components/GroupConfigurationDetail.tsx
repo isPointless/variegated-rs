@@ -9,6 +9,7 @@ import {
 } from './ConfigurationSection';
 import { useMachine } from '../contexts/MachineContext';
 import { describeBrewActions } from '../utils/brewActions';
+import { FLOW_METER_DEFAULT_PULSES_PER_LITER } from './FlowCalibrationEditor';
 
 interface GroupConfigurationDetailProps {
   entityKey: number;
@@ -112,12 +113,18 @@ export const GroupConfigurationDetail = ({
             unit={optionalUnit(max_brew_time_seconds, 's')}
           />
 
-          <Reading
-            label="Flow sensor calibration"
-            value={optionalValue(flow_sensor_pulses_per_liter, 0)}
-            unit={optionalUnit(flow_sensor_pulses_per_liter, 'pulses/L')}
-          />
         </ReadingGroup>
+        <div style={{ marginTop: tokens.space.sm }}>
+          <SettingRow
+            title="Flow meter calibration"
+            description={
+              flow_sensor_pulses_per_liter != null
+                ? `${Math.round(flow_sensor_pulses_per_liter)} pulses/L`
+                : `${FLOW_METER_DEFAULT_PULSES_PER_LITER} pulses/L, not calibrated`
+            }
+            onEdit={() => onNavigateToParameter('flow_calibration')}
+          />
+        </div>
       </ConfigurationSection>
 
       <ConfigurationSection title="Control state">

@@ -1267,6 +1267,10 @@ static TANK_WATER_LEVEL_WATCH: StaticCell<Watch<NoopRawMutex, SensorReading<Wate
 #[cfg(feature = "gear-pump")]
 static PUMP_RPM_SIGNAL: StaticCell<Watch<NoopRawMutex, SensorReading<RPMType>, 3>> = StaticCell::new();
 static FLOW_SIGNAL: StaticCell<Watch<NoopRawMutex, SensorReading<FlowRateType>, 3>> = StaticCell::new();
+/// The flow meter's pulses per ml: the controller keeps it at the stored calibration. 2.79 is
+/// the meter's figure for a machine nobody has calibrated.
+static FLOW_METER_CALIBRATION: variegated_hal::flow_meter::FlowMeterCalibration =
+    variegated_hal::flow_meter::FlowMeterCalibration::new(2.79);
 static INPUT_VOLUME_SIGNAL: StaticCell<Watch<NoopRawMutex, SensorReading<InputVolumeType>, 3>> = StaticCell::new();
 // Published to by the pump tacho task and read by nobody, *deliberately* -- unlike
 // `PUMP_RPM_SIGNAL`, which was the same shape by oversight until format version 5 gave it
@@ -3149,8 +3153,10 @@ async fn main_task(
         flow_meter_p.pin_flow_meter,
         flow_meter_sig.sender(),
         Some(input_volume_sig.sender()),
-        |pulses| (pulses / 2.79) as FlowRateType,  // Frequency to flow rate (Hz to ml/s, assuming 1 Hz = 1 ml/s)
-        |pulses| ((pulses as f64) / 2.79f64) as InputVolumeType,  // Total pulses to ml
+        // Pulses per ml from the owner's calibration, 2.79 until there is one. Read on every
+        // sample, so a new calibration counts from the next one.
+        |pulses| (pulses / FLOW_METER_CALIBRATION.pulses_per_ml()) as FlowRateType,  // Hz to ml/s
+        |pulses| ((pulses as f64) / FLOW_METER_CALIBRATION.pulses_per_ml() as f64) as InputVolumeType,  // pulses to ml
         // 900 ms -- stated, not changed. It is what this counter has always averaged over:
         // the ring is ten deep and the newest sample is stored before the lookback runs, so
         // the old `from_secs(1)` only ever reached back nine ticks. It stays long because at
@@ -3618,7 +3624,8 @@ async fn main_task(
             pump_tacho: true,
         },
     )
-    .with_checkin(MONITOR.claim(CheckinId::Controller));
+    .with_checkin(MONITOR.claim(CheckinId::Controller))
+    .with_flow_meter_calibration(&FLOW_METER_CALIBRATION);
 
     // Create status subscriber for LCD display and spawn the task.
     //

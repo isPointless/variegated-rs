@@ -101,6 +101,7 @@ use crate::ws_types::{EncodedPayload, QueryOutcome};
 ///   and `scale_idle_minutes` (inside `Configuration.operator`), `ScaleStatus.connecting`, and
 ///   `WirelessConnectionStatus.connecting`. The last one sits in `Status.comms_status`, so a
 ///   reader of the v4 layout from before that date desynchronises from there.
+/// - Added on 2027-01-02: the appended variant `MachineCommand::SetGroupFlowSensorCalibration`.
 ///
 /// And appended variants: `BluetoothDriverKind` from `Felicita` (5) up to and including
 /// `CoffeeScale` (22), `RefusalReason` from `Busy`, `StateCondition` from

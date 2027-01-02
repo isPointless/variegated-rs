@@ -126,6 +126,13 @@ impl crate::command::ConfigurationAccess for DualBoilerSingleGroupConfiguration 
         }
     }
 
+    fn flow_sensor_calibration_mut(&mut self, index: GroupIndex) -> Option<&mut Option<f32>> {
+        match index {
+            0 => Some(&mut self.persistent.group.flow_sensor_pulses_per_liter),
+            _ => None,
+        }
+    }
+
     /// The boiler index selects the tuning, unlike the single-boiler machine's impl -- this
     /// machine has two elements and two of everything that heats.
     fn pid_parameters_mut(&mut self, target: PidParameterTarget) -> Option<&mut PidParameters> {

@@ -292,6 +292,11 @@ impl crate::command::ConfigurationAccess for SingleBoilerSingleGroupConfiguratio
         }
     }
 
+    /// `None`: this machine's flow meter figure is fixed in its firmware.
+    fn flow_sensor_calibration_mut(&mut self, _index: GroupIndex) -> Option<&mut Option<f32>> {
+        None
+    }
+
     /// **The boiler index is deliberately ignored, and that is load-bearing.**
     ///
     /// There is one heating element and one tuning, so both boiler indices resolve to the

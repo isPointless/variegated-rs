@@ -1224,7 +1224,8 @@ export const MachineCommandSchema = enumType('MachineCommand', {
   SetTankConfiguration: tupleVariant('SetTankConfiguration', u8(), TankConfigurationSchema),
   SetServiceAction: newtypeVariant('SetServiceAction', option(ServiceActionSchema)),
   TakeOverRoutine: unitVariant('TakeOverRoutine'),
-  Operate: newtypeVariant('Operate', OperationSchema)
+  Operate: newtypeVariant('Operate', OperationSchema),
+  SetGroupFlowSensorCalibration: tupleVariant('SetGroupFlowSensorCalibration', u8(), option(f32()))
 });
 
 export const QueryOutcomeSchema = enumType('QueryOutcome', {
