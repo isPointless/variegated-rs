@@ -375,6 +375,16 @@ fn a_weight_shot_asks_first_when_there_is_no_scale() {
     bench.status(&status);
     bench.press(1);
     assert!(matches!(bench.sent()[..], [MachineCommand::RunRoutine(..)]));
+
+    // Asked without a scale, and it connects while the question is up: yes runs the shot as
+    // usual, by weight, and nothing starts until then.
+    bench.status(&on());
+    bench.press(1);
+    assert_eq!(bench.host.front(), Front::NoScale { slot: 0 });
+    bench.status(&status);
+    assert!(bench.sent().is_empty());
+    bench.press(1);
+    assert!(matches!(bench.sent()[..], [MachineCommand::RunRoutine(..)]));
 }
 
 // ---- shot plans ---------------------------------------------------------------------------

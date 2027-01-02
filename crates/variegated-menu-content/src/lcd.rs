@@ -2,7 +2,7 @@
 //! machine and its panel can be in.
 //!
 //! A pure function of what the display task holds, so every screen can be tested to the column
-//! here. The firmware keeps the hardware half: writing only what changed, and drawing the three
+//! here. The firmware keeps the hardware half: writing only what changed, and drawing the
 //! characters in [`GLYPHS`], which the display's own set doesn't have.
 //!
 //! # What goes first
@@ -48,12 +48,18 @@ pub const CHANGING: char = '\u{2022}';
 /// A value that has to fall below something, having been above it. Next to a plain `<`.
 pub const FALLS: char = '\u{2198}';
 
-/// The characters the display has to be taught, with their dots: eight rows of five.
-pub const GLYPHS: [(char, [u8; 8]); 4] = [
+/// A scale is connected. On the idle screen, left of the clock.
+pub const SCALE: char = '\u{2696}';
+
+/// The characters the display has to be taught, with their dots: eight rows of five. The
+/// display has room for eight.
+pub const GLYPHS: [(char, [u8; 8]); 5] = [
     (HEATER_OFF, [0b00000, 0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111, 0b00000]),
     (HEATER_ON, [0b00000, 0b11111, 0b11111, 0b11111, 0b11111, 0b11111, 0b11111, 0b00000]),
     (CHANGING, [0b00000, 0b00000, 0b01110, 0b01110, 0b01110, 0b00000, 0b00000, 0b00000]),
     (FALLS, [0b00000, 0b10000, 0b01000, 0b00101, 0b00011, 0b00111, 0b00000, 0b00000]),
+    // A cup on a scale's platform.
+    (SCALE, [0b00000, 0b01110, 0b01010, 0b01110, 0b00000, 0b11111, 0b01110, 0b00000]),
 ];
 
 /// A warning shows for the last second of every six.
@@ -304,12 +310,21 @@ impl Lcd<'_> {
         }
 
         let flow_column = if flow.starts_with(CHANGING) { 0 } else { 1 };
+        // Tenths of a gram take the column the gap after them used to have. Not with three
+        // digits of ml, which leave no room for them.
+        let volume = millilitres(brewed_volume(group));
+        let weight = if volume.len() <= 4 {
+            brewing_grams(group.output_weight)
+        } else {
+            grams(group.output_weight)
+        };
+        let weight_end = if weight.len() > 4 { 11 } else { 10 };
         LcdRows::text(&format!("{}s", brewed_ms / 1000), "")
             .ending(0, 9, &speed)
             .right(0, &pressure)
             .with(1, flow_column, &flow)
-            .ending(1, 10, &grams(group.output_weight))
-            .right(1, &millilitres(brewed_volume(group)))
+            .ending(1, weight_end, &weight)
+            .right(1, &volume)
     }
 
     /// ```text
@@ -343,7 +358,7 @@ impl Lcd<'_> {
         let by_weight = stop.grams.filter(|_| !self.status.operation.shot_on_volume);
         let mut time = format!("{seconds}s");
         let progress = if let Some(target) = by_weight {
-            format!("{:.0}/{target}g", group.output_weight.unwrap_or(0.0).max(0.0))
+            format!("{}/{target}g", brewing_weight(group.output_weight.unwrap_or(0.0)))
         } else if let Some(target) = stop.millilitres {
             format!("{:.0}/{target}ml", volume.unwrap_or(0.0))
         } else {
@@ -421,11 +436,21 @@ impl Lcd<'_> {
             return LcdRows::text("OFF", &start).right(0, &clock);
         }
         let brew = self.status.get_boiler_status(BREW_BOILER);
+        let scale = if self.scale_connected() { String::from(SCALE) } else { String::new() };
         self.steam_row(
             LcdRows::text(&heater(self.status.operation.brew_heater_on), "")
                 .with(0, 1, &temperature(brew.and_then(|boiler| boiler.temperature)))
+                .with(0, 9, &scale)
                 .right(0, &clock),
         )
+    }
+
+    /// A scale is connected and sending.
+    fn scale_connected(&self) -> bool {
+        self.status.peripheral_status.peripherals.values().any(|peripheral| {
+            peripheral.peripheral_type == variegated_controller_types::PeripheralType::Scale
+                && peripheral.is_available
+        })
     }
 
     fn brew_pressure(&self) -> String {
@@ -444,7 +469,13 @@ impl Lcd<'_> {
         Some(match self.panel.front {
             Front::None => return None,
             Front::Teach => LcdRows::text("TEACH", "Press 1-4 or 6"),
-            Front::NoScale { .. } => LcdRows::text("NO SCALE", "START ANYWAY?"),
+            // The scale may turn up while this is asked: it was let go, and the press that
+            // asked is what made the machine look for it again.
+            Front::NoScale { .. } => match self.status.operation.scale.as_ref() {
+                Some(scale) if scale.connected => LcdRows::text("SCALE CONNECTED!", "CONTINUE?"),
+                Some(scale) if scale.connecting => LcdRows::text("CONNECTING...", "START ANYWAY?"),
+                _ => LcdRows::text("NO SCALE", "START ANYWAY?"),
+            },
             Front::Stored { stop, on_web: true, .. } => edit_on_web(stop),
             Front::Stored { button, stop, .. } => stored(button, stop),
             Front::Plan { rows, .. } => self.plan(&rows),
@@ -696,6 +727,17 @@ fn bar(value: Option<f32>) -> String {
 
 fn grams(value: Option<f32>) -> String {
     value.map_or_else(String::new, |value| format!("{:.0}g", value.max(0.0)))
+}
+
+/// The weight while a shot runs: tenths under 100 g, where the last gram is being watched.
+fn brewing_weight(value: f32) -> String {
+    let value = value.max(0.0);
+    // Decided on what is shown, so 99.96 is "100", not "100.0".
+    if value < 99.95 { format!("{value:.1}") } else { format!("{value:.0}") }
+}
+
+fn brewing_grams(value: Option<f32>) -> String {
+    value.map_or_else(String::new, |value| format!("{}g", brewing_weight(value)))
 }
 
 fn millilitres(value: Option<f32>) -> String {

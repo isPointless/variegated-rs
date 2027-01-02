@@ -20,6 +20,8 @@ interface OperatorPanelProps {
 
 /** What the display can show, and what the machine clamps to. */
 const HOT_WATER = { min: 1, max: 99 };
+/** `MIN_SCALE_IDLE_MINUTES` and `MAX_SCALE_IDLE_MINUTES` in the Rust types. */
+const SCALE_IDLE = { min: 1, max: 60 };
 
 const LIGHTS = [
   { value: 'Off', label: 'Off' },
@@ -44,6 +46,8 @@ const settingFor: { [K in keyof OperatorSettings]: (value: OperatorSettings[K]) 
   light_when_heating: (value) => ({ type: 'LightWhenHeating', value }),
   light_when_hot: (value) => ({ type: 'LightWhenHot', value }),
   hot_water_seconds: (value) => ({ type: 'HotWaterSeconds', value }),
+  release_idle_scale: (value) => ({ type: 'ReleaseIdleScale', value }),
+  scale_idle_minutes: (value) => ({ type: 'ScaleIdleMinutes', value }),
 };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -59,6 +63,7 @@ export const OperatorPanel = memo(({ settings, scale }: OperatorPanelProps) => {
   // Only what was touched here. The rest keeps following the machine.
   const [changes, setChanges] = useState<Partial<OperatorSettings>>({});
   const [valid, setValid] = useState(true);
+  const [idleValid, setIdleValid] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -103,7 +108,7 @@ export const OperatorPanel = memo(({ settings, scale }: OperatorPanelProps) => {
     );
 
   const onOff = (
-    key: 'boiler_guard' | 'heat_disabled' | 'fill_while_dispensing',
+    key: 'boiler_guard' | 'heat_disabled' | 'fill_while_dispensing' | 'release_idle_scale',
     label: string,
     help: string
   ) => (
@@ -184,11 +189,29 @@ export const OperatorPanel = memo(({ settings, scale }: OperatorPanelProps) => {
           LIGHTS.filter((option) => option.value !== 'Off')
         )}
 
+        {onOff(
+          'release_idle_scale',
+          'Let the scale sleep',
+          'On: when the weight has not moved and nobody has used the machine for the time below, the machine lets go of the scale so it can switch itself off. Pressing any button on the machine connects it again.'
+        )}
+        <NumberField
+          label="Scale idle time"
+          unit="min"
+          value={shown.scale_idle_minutes}
+          onChange={(value) => change('scale_idle_minutes', Math.round(value))}
+          min={SCALE_IDLE.min}
+          max={SCALE_IDLE.max}
+          disabled={!shown.release_idle_scale}
+          onValidityChange={setIdleValid}
+        />
+
         {scale && (
           <div style={{ display: 'flex', gap: tokens.space.md, alignItems: 'center', flexWrap: 'wrap' }}>
             <Reading
               label="Scale"
-              value={`${scale.name || 'Unnamed'}${scale.connected ? '' : ' (not connected)'}`}
+              value={`${scale.name || 'Unnamed'}${
+                scale.connected ? '' : scale.connecting ? ' (connecting…)' : ' (not connected)'
+              }`}
             />
             {scale.saved ? (
               <Button variant="secondary" size="sm" disabled={saving} onClick={() => void send([{ type: 'ForgetScale' }])}>
@@ -205,7 +228,7 @@ export const OperatorPanel = memo(({ settings, scale }: OperatorPanelProps) => {
         {error && <Alert role="danger">{error}</Alert>}
 
         <div>
-          <Button variant="primary" onClick={() => void save()} disabled={!dirty || !valid || saving}>
+          <Button variant="primary" onClick={() => void save()} disabled={!dirty || !valid || !idleValid || saving}>
             {saving ? 'Saving…' : 'Save'}
           </Button>
         </div>

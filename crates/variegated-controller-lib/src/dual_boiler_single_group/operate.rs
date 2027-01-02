@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::operation::auto_scale::{AutoScaleAction, AutoScaleInputs, SCAN_MS};
+use crate::operation::scale_release::ScaleReleaseInputs;
 use crate::operation::clock;
 use crate::operation::operator::{Orders, Situation};
 use crate::operation::startup::FILLED_ABOVE_C;
@@ -196,6 +197,7 @@ impl<
         }
 
         self.remember_free_brew();
+        self.run_scale_release();
         self.run_auto_scale();
         self.look_up_next_start().await;
     }
@@ -602,6 +604,24 @@ impl<
         }
     }
 
+    fn run_scale_release(&mut self) {
+        let settings = *self.operator.settings();
+        let was_released = self.scale_release.released();
+        let released = self.scale_release.update(ScaleReleaseInputs {
+            now: self.situation.now,
+            enabled: settings.release_idle_scale && self.is_on(),
+            idle_ms: u64::from(settings.scale_idle_minutes) * 60_000,
+            connected: self.situation.scale_connected == Some(true),
+            weight: self.group.get_output_weight(),
+            last_use: self.operator.last_use(),
+        });
+        // The list of peripherals to connect to goes with the configuration.
+        if released != was_released {
+            log_info!("Scale {}", if released { "let go: not used" } else { "wanted again" });
+            self.configuration_publish_pending = true;
+        }
+    }
+
     fn run_auto_scale(&mut self) {
         // A machine that can't search can only use a scale that was assigned.
         if self.bluetooth_scan_sender.is_none() {
@@ -616,7 +636,8 @@ impl<
             role: self.wiring.scale,
             saved: &self.bluetooth_associations.0,
             discovered: &self.bluetooth_status.discovered,
-            connected: self.situation.scale_connected == Some(true),
+            // A scale let go on purpose is not one that went missing: keep it, don't search.
+            connected: self.situation.scale_connected == Some(true) || self.scale_release.released(),
         });
         match action {
             AutoScaleAction::Nothing => {}
@@ -652,10 +673,14 @@ impl<
     pub(super) fn operation_status(&self) -> OperationStatus {
         let role = self.wiring.scale;
         let saved = self.bluetooth_associations.0.iter().find(|scale| scale.id == role);
+        let connecting = self.comms_status.as_ref().is_some_and(|comms| {
+            comms.peripheral_connection_status.get(&role).is_some_and(|link| link.connecting)
+        });
         let scale = saved.or(self.auto_scale.picked()).map(|scale| ScaleStatus {
             name: scale.name.clone(),
             connected: self.situation.scale_connected == Some(true),
             saved: saved.is_some(),
+            connecting: connecting && self.situation.scale_connected != Some(true),
         });
         OperationStatus {
             brew_heater_on: self.wiring.brew_heater.is_on(),

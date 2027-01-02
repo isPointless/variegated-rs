@@ -171,11 +171,13 @@
       "peripheral_connection_status": {
         "61441": {
           "connected": false,
-          "rssi": null
+          "rssi": null,
+          "connecting": false
         },
         "61442": {
           "connected": true,
-          "rssi": -61
+          "rssi": -61,
+          "connecting": false
         }
       },
       "improv": "Authorized",

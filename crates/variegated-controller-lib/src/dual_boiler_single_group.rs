@@ -381,6 +381,8 @@ pub struct DualBoilerSingleGroupController<
     pump_report: SupervisionReport,
     teaching: Option<operate::Teaching>,
     auto_scale: AutoScale,
+    /// Whether the scale is let go because nobody is using it.
+    scale_release: crate::operation::scale_release::ScaleRelease,
     next_start: Option<variegated_controller_types::NextStart>,
     next_start_looked_up: Option<u64>,
     /// The flow meter's total with the pump filling in between its pulses. The one volume that
@@ -614,6 +616,7 @@ impl<
             pump_report: SupervisionReport::default(),
             teaching: None,
             auto_scale: AutoScale::default(),
+            scale_release: Default::default(),
             next_start: None,
             next_start_looked_up: None,
             combined_volume: CombinedVolume::default(),
@@ -685,8 +688,10 @@ impl<
         configuration.timezone = self.timezone.clone();
         configuration.operator = Some(self.operator_settings());
         configuration.temporary_scale = self.auto_scale.picked().cloned();
-        // Off lets go of the scale, so that it can switch itself off.
-        configuration.scales_released = self.configuration.ephemeral.mode != MachineMode::On;
+        // Off lets go of the scale, so that it can switch itself off. So does a scale that
+        // nobody has used for a while; see `operation::scale_release`.
+        configuration.scales_released =
+            self.configuration.ephemeral.mode != MachineMode::On || self.scale_release.released();
 
         configuration
     }
@@ -890,12 +895,15 @@ impl<
             // Held while the group is still shut: its steps count from the first water.
             let may_step = self.routine_may_step();
             if let Some(routine) = self.current_routine.as_mut().filter(|_| may_step) {
-                if routine.finished_executing {
-                    // While teaching only a stop that protects the shot is left, and where that
-                    // cut in is not where the shot should end from now on.
-                    self.finish_button_teach(false).await;
-                    self.handle_routine_exit(false).await;
-                } else if let Some(status) = self.previous_status.as_ref() {
+                if !routine.finished_executing && let Some(status) = self.previous_status.as_mut() {
+                    // The newest weight, rather than the one from the end of the last pass: that
+                    // one is a pass old, and at the end of a shot a pass is a quarter of a gram.
+                    if let Some(weight) = self.group.get_output_weight()
+                        && let Some(group) = status.group_statuses.get_mut(&SingleGroup.as_index())
+                    {
+                        group.output_weight = Some(weight);
+                    }
+
                     // Detect and record step transitions
                     if routine.current_step != self.previous_routine_step {
                         if let Some(current_step) = routine.current_step {
@@ -925,6 +933,18 @@ impl<
                         self.handle_command(command).await;
                     }
                 }
+            }
+
+            // A routine that has reached its end is ended on this same pass. It used to wait for
+            // the next one, which kept the pump running and the group open 100 ms past a weight
+            // stop: most of the gram a shot came out over.
+            if self.current_routine.as_ref().is_some_and(|routine| routine.finished_executing)
+                && self.routine_may_step()
+            {
+                // While teaching only a stop that protects the shot is left, and where that
+                // cut in is not where the shot should end from now on.
+                self.finish_button_teach(false).await;
+                self.handle_routine_exit(false).await;
             }
 
             // Service operations, before the control loops: a machine switched On this pass must

@@ -114,6 +114,17 @@ fn stops(seconds: Option<u16>, millilitres: Option<u16>, grams: Option<u16>) -> 
 fn at_rest() {
     shows(plain(&machine()), "□ 93.0C    15:07", "■120.4C     1.2b");
 
+    // A connected scale is a mark left of the clock; one that has gone is none.
+    let mut weighed = machine();
+    let scale = |is_available| variegated_controller_types::PeripheralInfo {
+        peripheral_type: variegated_controller_types::PeripheralType::Scale,
+        is_available,
+    };
+    let _ = weighed.peripheral_status.peripherals.insert(0xB5C0, scale(true));
+    shows(plain(&weighed), "□ 93.0C  \u{2696} 15:07", "■120.4C     1.2b");
+    let _ = weighed.peripheral_status.peripherals.insert(0xB5C0, scale(false));
+    shows(plain(&weighed), "□ 93.0C    15:07", "■120.4C     1.2b");
+
     let mut off = machine();
     off.mode = MachineMode::Off;
     shows(plain(&off), "OFF        15:07", "");
@@ -128,8 +139,8 @@ fn at_rest() {
 #[test]
 fn free_brewing_marks_the_value_the_buttons_change() {
     use GroupBrewControlMode::{FixedDutyCycle, GroupFlowRate, Pressure};
-    shows(later(&brewing(Pressure, 27, Some(36.4), 38.2)), "27s   62%  •9.0b", " F2.1  36g  38ml");
-    shows(later(&brewing(GroupFlowRate, 27, Some(36.4), 38.2)), "27s   62%   9.0b", "•F2.1  36g  38ml");
+    shows(later(&brewing(Pressure, 27, Some(36.4), 38.2)), "27s   62%  •9.0b", " F2.1 36.4g 38ml");
+    shows(later(&brewing(GroupFlowRate, 27, Some(36.4), 38.2)), "27s   62%   9.0b", "•F2.1 36.4g 38ml");
 
     let mut widest = brewing(FixedDutyCycle, 120, Some(138.0), 138.0);
     let group = widest.group_statuses.get_mut(&0).unwrap();
@@ -179,7 +190,7 @@ fn a_stored_shot_counts_towards_its_stop() {
     shows(by_ml, "2/4P  F2.1  9.0b", "27s      38/60ml");
     let weighed = stored_shot(GroupFlowRate, Some(20.0));
     let by_weight = stops(None, Some(60), Some(36));
-    shows(frame(&weighed, &panel, by_weight, 0), "2/4F  F2.1  9.0b", "27s       20/36g");
+    shows(frame(&weighed, &panel, by_weight, 0), "2/4F  F2.1  9.0b", "27s     20.0/36g");
     let by_time = frame(&stored_shot(FixedDutyCycle, None), &panel, stops(Some(40), None, None), 0);
     shows(by_time, "2/4D  F2.1  9.0b", "27/40s      38ml");
     let no_stop = frame(&stored_shot(Pressure, None), &panel, stops(None, None, None), 0);
@@ -224,7 +235,7 @@ fn teaching() {
     );
     let mut status = stored_shot(GroupBrewControlMode::Pressure, Some(20.0));
     status.operation.teaching = Some(TeachTarget::Button(1));
-    shows(plain(&status), "27s   62%   9.0b", " F2.1  20g  38ml");
+    shows(plain(&status), "27s   62%   9.0b", " F2.1 20.0g 38ml");
 
     let taught = PanelSnapshot { message: Some(Message::Taught), ..Default::default() };
     let mut status = machine();
@@ -270,11 +281,14 @@ fn stored_stops_and_the_missing_scale() {
     let stop = StoredStop::At { seconds: Some(30), millilitres: None, grams: None };
     shows(stored(6, stop), "BUTTON 6", "HOT WATER    30s");
     let front = Front::NoScale { slot: 0 };
-    shows(
-        on_panel(&machine(), PanelSnapshot { front, ..Default::default() }),
-        "NO SCALE",
-        "START ANYWAY?",
-    );
+    let asking = |status: &Status| on_panel(status, PanelSnapshot { front, ..Default::default() });
+    shows(asking(&machine()), "NO SCALE", "START ANYWAY?");
+    // Found and being connected to, and then there: the question changes, the shot waits.
+    let mut status = machine();
+    status.operation.scale = Some(ScaleStatus { connecting: true, ..ScaleStatus::default() });
+    shows(asking(&status), "CONNECTING...", "START ANYWAY?");
+    status.operation.scale = Some(ScaleStatus { connected: true, ..ScaleStatus::default() });
+    shows(asking(&status), "SCALE CONNECTED!", "CONTINUE?");
 }
 
 #[test]
@@ -398,7 +412,7 @@ fn the_menu_is_in_capitals_and_a_question_names_the_scale() {
         let _ = state.handle_open(menu);
         PanelSnapshot { state, ..Default::default() }
     };
-    shows(on_panel(&machine(), open(MenuId::Advanced)), "ADVANCED     1/6", "LEDS OFF     OFF");
+    shows(on_panel(&machine(), open(MenuId::Advanced)), "ADVANCED     1/8", "LEDS OFF     OFF");
     shows(on_panel(&machine(), open(MenuId::Settings)), "SETTINGS    1/15", "BREW TEMP   94.0");
 
     let mut status = machine();
@@ -406,6 +420,7 @@ fn the_menu_is_in_capitals_and_a_question_names_the_scale() {
         name: "LUNAR-A1B2C3".try_into().unwrap(),
         connected: true,
         saved: false,
+        connecting: false,
     });
     shows(on_panel(&status, open(MenuId::SaveScale)), "LUNAR-A1B2C3", "SAVE ?   3 = YES");
     status.operation.scale.as_mut().unwrap().saved = true;

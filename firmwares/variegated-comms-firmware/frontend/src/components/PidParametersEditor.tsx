@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import { Alert, Button, Field, TextInput, tokens } from '@variegated-coffee/ui';
 import { PidParameters, Limits } from '../schemas/schemas';
 import { NumberField } from './NumberField';
+import { WithInfo } from './InfoTip';
 
 interface PidParametersEditorProps {
   title: string;
@@ -17,7 +18,86 @@ interface PidParametersEditorProps {
    */
   errorUnit?: string;
   outputUnit?: string;
+  /**
+   * One of the pump's loops, holding `quantity` ("pressure", "flow").
+   *
+   * Turns on the (i) explanations and the translation under each number. **The pump's loops
+   * compute on the pump's own 0-255 scale, not in percent**, and step in milliseconds, so a
+   * `kp` of 20.4 is 8 % of the pump per bar and a `ki` of 0.0102 is 4 % per second per bar.
+   * The numbers stay as the firmware stores them; the line under each says what they mean.
+   */
+  pump?: { quantity: string };
 }
+
+/** The pump's full scale. Its loops are clamped to 0-255. */
+const PUMP_FULL_SCALE = 255;
+/** The loops step in milliseconds, so a rate per step-millisecond is this many per second. */
+const MS_PER_SECOND = 1000;
+
+const pumpPercent = (value: number) => (value * 100) / PUMP_FULL_SCALE;
+
+/** Plain-language meaning of a pump gain, from its current value. */
+const pumpGainMeaning = (term: 'kp' | 'ki' | 'kd', value: number, unit: string): string => {
+  if (!Number.isFinite(value)) return '';
+  switch (term) {
+    case 'kp':
+      return `≈ ${pumpPercent(value).toFixed(1)} % pump per ${unit} off target.`;
+    case 'ki':
+      return `≈ ${(pumpPercent(value) * MS_PER_SECOND).toFixed(1)} % pump added per second, per ${unit} off target.`;
+    case 'kd':
+      return `≈ ${(pumpPercent(value) / MS_PER_SECOND).toFixed(3)} % pump per ${unit}/s of change.`;
+  }
+};
+
+type TermKey = 'kp' | 'ki' | 'kd';
+type FieldKey = 'positive_scale' | 'negative_scale' | 'upper' | 'lower';
+
+/** What each of the pump loop's numbers does, and what turning it up or down changes. */
+const pumpExplanation = (term: TermKey, field: FieldKey, q: string): string => {
+  const table: Record<TermKey, Record<FieldKey, string>> = {
+    kp: {
+      positive_scale:
+        `The instant push when the ${q} is under target: the pump is turned up by this number times how far under it is. ` +
+        `Up: climbs to the target faster, but too high overshoots and wobbles around it. ` +
+        `Down: smoother but slower, and it stops short of the target until the build-up (Ki) catches up.`,
+      negative_scale:
+        `The same push, when the ${q} is over target: how hard the pump backs off. ` +
+        `Up: an overshoot is pulled back quicker; too high and the pump stutters. Down: an overshoot lasts longer.`,
+      upper:
+        `The most the instant push may add on its own. Empty means no cap. ` +
+        `Lower it if the pump slams to full at the start; raise it or leave it empty if the start is too timid.`,
+      lower: `The most the instant push may take away when over target. Empty means no cap.`,
+    },
+    ki: {
+      positive_scale:
+        `The build-up: every second the ${q} is under target, the pump is turned up a little more, by this number times the gap. ` +
+        `It is what finally holds the target and removes a gap that stays. ` +
+        `Up: reaches and holds the target sooner; too high and it overshoots, then swings slowly up and down. ` +
+        `Down: calmer, but it can sit under target for many seconds.`,
+      negative_scale:
+        `How fast the build-up unwinds while the ${q} is over target. ` +
+        `Up: an overshoot is undone quicker. Down: it stays over for longer.`,
+      upper:
+        `The most the build-up can add. Close to the target the instant push is nearly zero, so the build-up does almost all the work: ` +
+        `if this is lower than what the puck needs to hold the target, the ${q} stops short of it. 255 is the whole pump.`,
+      lower:
+        `How far the build-up can pull the pump down. A little below zero lets it take back an overshoot; ` +
+        `far below zero and it can wind down so far that it is slow to come back.`,
+    },
+    kd: {
+      positive_scale:
+        `The brake: reacts to how fast the ${q} is changing, not how far off it is, to stop a fast climb before it overshoots. ` +
+        `Used while under target. 0 turns it off, which is the default. ` +
+        `Up: less overshoot, but it also magnifies noise in the reading, so too high makes the pump jittery.`,
+      negative_scale:
+        `The same brake, used while the ${q} is over target. 0 turns it off. ` +
+        `Up: damps a fast drop more; too high makes the pump jittery.`,
+      upper: `The most the brake can add. Keeps a noisy reading from yanking the pump up. Empty means no cap.`,
+      lower: `The most the brake can take away. Keeps a noisy reading from yanking the pump down. Empty means no cap.`,
+    },
+  };
+  return table[term][field];
+};
 
 // Editable representation of limits - allows null during editing
 type EditableLimits = {
@@ -113,6 +193,7 @@ export const PidParametersEditor = ({
   onCancel,
   errorUnit,
   outputUnit,
+  pump,
 }: PidParametersEditorProps) => {
   // Use editable types for state management
   const [localParams, setLocalParams] = useState<EditablePidParameters>(
@@ -163,16 +244,24 @@ export const PidParametersEditor = ({
     term: EditablePidTerm
   ) => {
     /** A gain. Required, so an empty box is an error rather than a zero. */
-    const gainField = (field: 'positive_scale' | 'negative_scale', label: string, help: string) => (
-      <NumberField
-        label={label}
-        value={term[field]}
-        onChange={(value) => updateTerm(termKey, field, value)}
-        onValidityChange={validity(`${termKey}_${field}`)}
-        help={help}
-        unit={errorUnit && outputUnit ? `${outputUnit}/${errorUnit}` : undefined}
-      />
-    );
+    const gainField = (field: 'positive_scale' | 'negative_scale', label: string, help: string) => {
+      const control = (
+        <NumberField
+          label={label}
+          value={term[field]}
+          onChange={(value) => updateTerm(termKey, field, value)}
+          onValidityChange={validity(`${termKey}_${field}`)}
+          help={pump ? `${help} ${pumpGainMeaning(termKey, term[field], errorUnit ?? 'unit')}` : help}
+          // A pump gain is in pump steps (0-255), not in percent: the help says what it is in %.
+          unit={pump ? undefined : errorUnit && outputUnit ? `${outputUnit}/${errorUnit}` : undefined}
+        />
+      );
+      return pump ? (
+        <WithInfo info={pumpExplanation(termKey, field, pump.quantity)}>{control}</WithInfo>
+      ) : (
+        control
+      );
+    };
 
     /** A limit. Optional, and an empty box genuinely means unbounded. */
     const limitField = (subfield: 'upper' | 'lower', label: string) => {
@@ -180,15 +269,20 @@ export const PidParametersEditor = ({
       const committed = term.limits[subfield];
       const invalidHere = invalidFields[key] === true;
 
-      return (
+      const limitHelp =
+        pump && committed !== null
+          ? `= ${pumpPercent(committed).toFixed(0)} % of the pump. Empty means no limit.`
+          : 'Empty means no limit.';
+
+      const field = (
         <Field
           label={label}
           // The help moves below the control. "Upper Limit (empty = no limit)" put it
           // inside the label, where it wrapped onto a second line and pushed the label
           // away from its own input.
-          help={invalidHere ? undefined : 'Empty means no limit.'}
+          help={invalidHere ? undefined : limitHelp}
           error={invalidHere ? 'Enter a number, or leave empty for no limit.' : undefined}
-          unit={outputUnit}
+          unit={pump ? 'of 255' : outputUnit}
         >
           {(control) => (
             <TextInput
@@ -220,6 +314,11 @@ export const PidParametersEditor = ({
             />
           )}
         </Field>
+      );
+      return pump ? (
+        <WithInfo info={pumpExplanation(termKey, subfield, pump.quantity)}>{field}</WithInfo>
+      ) : (
+        field
       );
     };
 
@@ -259,6 +358,26 @@ export const PidParametersEditor = ({
   return (
     <div>
       <h3 style={{ marginTop: 0, marginBottom: tokens.space.md }}>{title}</h3>
+
+      {pump && (
+        <div style={{ marginBottom: tokens.space.md, fontSize: '0.9rem', lineHeight: 1.45, color: tokens.color.inkMuted }}>
+          <p style={{ marginTop: 0 }}>
+            A plain PID, no fuzzy logic. Ten times a second three parts are added up, and the sum is the
+            pump speed, from 0 to 255 (0 to 100 %):
+          </p>
+          <ul style={{ marginTop: 0, paddingLeft: '1.2rem' }}>
+            <li><strong>Proportional (Kp)</strong>: an instant push, bigger the further the {pump.quantity} is from target.</li>
+            <li><strong>Integral (Ki)</strong>: a slow build-up for as long as it is off target. This is what holds the target.</li>
+            <li><strong>Derivative (Kd)</strong>: a brake on fast changes. Off (0) by default.</li>
+          </ul>
+          <p style={{ marginBottom: 0 }}>
+            Each part has a <em>positive scale</em>, used while the {pump.quantity} is under target, and a{' '}
+            <em>negative scale</em>, used while it is over. The numbers are in the pump's own 0-255 steps; the
+            line under each says what it means in %. Press (i) for what turning a value up or down does.
+            A change applies straight away, also during a shot.
+          </p>
+        </div>
+      )}
 
       {renderTermEditor('kp', 'Proportional (Kp)', localParams.kp)}
       {renderTermEditor('ki', 'Integral (Ki)', localParams.ki)}

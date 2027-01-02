@@ -95,7 +95,7 @@ const SATURATION_WEIGHT_G: WeightType = 0.5;
 ///
 /// The tare spans several of the scale's measuring cycles, so the command having been sent
 /// says nothing about the reading. A reading at zero does.
-const TARE_SETTLED_WEIGHT_G: WeightType = 0.3;
+pub(crate) const TARE_SETTLED_WEIGHT_G: WeightType = 0.3;
 
 /// Output weight that counts as the first drop having landed, in grams.
 const FIRST_DROP_WEIGHT_G: WeightType = 1.0;

@@ -50,6 +50,11 @@ pub const MIN_HOT_WATER_SECONDS: u8 = 1;
 /// Longest hot water time: two digits is what fits on the display.
 pub const MAX_HOT_WATER_SECONDS: u8 = 99;
 
+/// Shortest wait before a scale that sits still is let go.
+pub const MIN_SCALE_IDLE_MINUTES: u8 = 1;
+/// Longest: two digits.
+pub const MAX_SCALE_IDLE_MINUTES: u8 = 60;
+
 /// The settings the on-machine controls added.
 ///
 /// A record of its own rather than more fields on the machine configuration. That one is stored
@@ -73,6 +78,11 @@ pub struct OperatorSettings {
     pub light_when_hot: PanelLight,
     /// How long hot water runs before it stops by itself.
     pub hot_water_seconds: u8,
+    /// Let go of a scale whose weight has not moved, while nobody uses the machine, so that
+    /// it can switch itself off. Using the machine connects it again.
+    pub release_idle_scale: bool,
+    /// How long the weight and the machine have to be still for that, in minutes.
+    pub scale_idle_minutes: u8,
 }
 
 impl Default for OperatorSettings {
@@ -87,6 +97,8 @@ impl Default for OperatorSettings {
             light_when_heating: PanelLight::Breathing,
             light_when_hot: PanelLight::On,
             hot_water_seconds: 12,
+            release_idle_scale: true,
+            scale_idle_minutes: 3,
         }
     }
 }
@@ -108,6 +120,8 @@ pub enum OperatorSetting {
     LightWhenHeating(PanelLight),
     LightWhenHot(PanelLight),
     HotWaterSeconds(u8),
+    ReleaseIdleScale(bool),
+    ScaleIdleMinutes(u8),
 }
 
 impl OperatorSettings {
@@ -125,6 +139,10 @@ impl OperatorSettings {
             OperatorSetting::LightWhenHot(light) => self.light_when_hot = light,
             OperatorSetting::HotWaterSeconds(seconds) => {
                 self.hot_water_seconds = seconds.clamp(MIN_HOT_WATER_SECONDS, MAX_HOT_WATER_SECONDS)
+            }
+            OperatorSetting::ReleaseIdleScale(on) => self.release_idle_scale = on,
+            OperatorSetting::ScaleIdleMinutes(minutes) => {
+                self.scale_idle_minutes = minutes.clamp(MIN_SCALE_IDLE_MINUTES, MAX_SCALE_IDLE_MINUTES)
             }
         }
     }
@@ -199,9 +217,67 @@ impl<'a> Value<'a> for OperatorRecord {
         Self: Sized,
     {
         let crc = Crc::<u32>::new(&CRC_32_ISCSI);
-        match from_bytes_crc32(buffer, crc.digest()) {
-            Ok(value) => Ok((value, buffer.len())),
+        if let Ok(value) = from_bytes_crc32(buffer, crc.digest()) {
+            return Ok((value, buffer.len()));
+        }
+        // Stored before the scale settings were added. Postcard keeps no field names, so the
+        // old layout is read as what it was, rather than losing everything to the defaults.
+        match from_bytes_crc32::<legacy::OperatorRecordV1>(buffer, crc.digest()) {
+            Ok(old) => Ok((old.into(), buffer.len())),
             Err(_) => Err(SerializationError::InvalidFormat),
+        }
+    }
+}
+
+/// Earlier layouts of [`OperatorRecord`], only for reading what is stored.
+#[cfg(feature = "sequential-storage")]
+mod legacy {
+    use super::*;
+
+    /// [`OperatorSettings`] before `release_idle_scale` and `scale_idle_minutes`.
+    #[derive(serde::Deserialize)]
+    pub struct OperatorSettingsV1 {
+        boiler_guard: bool,
+        heat_without_tank: HeatWithoutTank,
+        heat_disabled: bool,
+        fill_while_dispensing: bool,
+        light_when_off: PanelLight,
+        light_when_heating: PanelLight,
+        light_when_hot: PanelLight,
+        hot_water_seconds: u8,
+    }
+
+    #[derive(serde::Deserialize)]
+    pub struct OperatorRecordV1 {
+        settings: OperatorSettingsV1,
+        free_brew: Option<GroupBrewControlState>,
+        first_start_answered: bool,
+        coffee_not_full: bool,
+        level_probe_bad: bool,
+        learned: heapless::Vec<LearnedVolume, MAX_LEARNED_VOLUMES>,
+    }
+
+    impl From<OperatorRecordV1> for OperatorRecord {
+        fn from(old: OperatorRecordV1) -> Self {
+            let s = old.settings;
+            Self {
+                settings: OperatorSettings {
+                    boiler_guard: s.boiler_guard,
+                    heat_without_tank: s.heat_without_tank,
+                    heat_disabled: s.heat_disabled,
+                    fill_while_dispensing: s.fill_while_dispensing,
+                    light_when_off: s.light_when_off,
+                    light_when_heating: s.light_when_heating,
+                    light_when_hot: s.light_when_hot,
+                    hot_water_seconds: s.hot_water_seconds,
+                    ..OperatorSettings::default()
+                },
+                free_brew: old.free_brew,
+                first_start_answered: old.first_start_answered,
+                coffee_not_full: old.coffee_not_full,
+                level_probe_bad: old.level_probe_bad,
+                learned: old.learned,
+            }
         }
     }
 }
@@ -355,6 +431,8 @@ pub struct ScaleStatus {
     pub connected: bool,
     /// Saved, so the machine connects to this one only.
     pub saved: bool,
+    /// Found and being connected to: the link is up, the weights are not coming yet.
+    pub connecting: bool,
 }
 
 /// The on-machine controls' part of `Status`.
@@ -529,5 +607,45 @@ mod tests {
         let written = record.serialize_into(&mut buffer).unwrap();
         let (back, _) = OperatorRecord::deserialize_from(&buffer[..written]).unwrap();
         assert_eq!(back, record);
+    }
+
+    /// A record written before the scale settings existed keeps everything it had.
+    #[cfg(feature = "sequential-storage")]
+    #[test]
+    fn a_record_from_before_the_scale_settings_is_still_read() {
+        #[derive(serde::Serialize)]
+        struct OldSettings(bool, HeatWithoutTank, bool, bool, PanelLight, PanelLight, PanelLight, u8);
+        #[derive(serde::Serialize)]
+        struct OldRecord(
+            OldSettings,
+            Option<GroupBrewControlState>,
+            bool,
+            bool,
+            bool,
+            heapless::Vec<LearnedVolume, MAX_LEARNED_VOLUMES>,
+        );
+        let learned = LearnedVolume { routine: RoutineIndex::Function(2), routine_crc: 5, millilitres: 42 };
+        let old = OldRecord(
+            OldSettings(false, HeatWithoutTank::On, true, true, PanelLight::Dimmed, PanelLight::Off, PanelLight::Breathing, 20),
+            None,
+            true,
+            false,
+            true,
+            heapless::Vec::from_slice(&[learned]).unwrap(),
+        );
+        let mut buffer = [0u8; 512];
+        let crc = Crc::<u32>::new(&CRC_32_ISCSI);
+        let written = postcard::to_slice_crc32(&old, &mut buffer, crc.digest()).unwrap().len();
+
+        let (back, _) = OperatorRecord::deserialize_from(&buffer[..written]).unwrap();
+        assert!(!back.settings.boiler_guard);
+        assert_eq!(back.settings.heat_without_tank, HeatWithoutTank::On);
+        assert_eq!(back.settings.light_when_hot, PanelLight::Breathing);
+        assert_eq!(back.settings.hot_water_seconds, 20);
+        assert!(back.first_start_answered && back.level_probe_bad && !back.coffee_not_full);
+        assert_eq!(back.learned_volume(RoutineIndex::Function(2), 5), Some(42));
+        // And the new settings start at their defaults.
+        assert!(back.settings.release_idle_scale);
+        assert_eq!(back.settings.scale_idle_minutes, 3);
     }
 }

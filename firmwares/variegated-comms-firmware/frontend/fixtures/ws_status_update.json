@@ -283,11 +283,13 @@
       "peripheral_connection_status": {
         "61440": {
           "connected": true,
-          "rssi": -70
+          "rssi": -70,
+          "connecting": false
         },
         "61441": {
           "connected": true,
-          "rssi": -70
+          "rssi": -70,
+          "connecting": false
         }
       },
       "improv": "Provisioning",
@@ -419,7 +421,8 @@
       "scale": {
         "name": "LUNAR-A1B2C3",
         "connected": false,
-        "saved": true
+        "saved": true,
+        "connecting": true
       },
       "shot_on_volume": true,
       "shot_cut_short": true

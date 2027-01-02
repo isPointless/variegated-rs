@@ -181,6 +181,13 @@ pub struct RoutineExecutionContext<StateT, ConfigurationT> {
     /// This shot does without a scale, from the start or because it went away. Never goes back
     /// to `false` within a shot: a scale that returns may have a different zero point.
     pub(crate) without_scale: bool,
+    /// The scale has read zero since this routine started, so its tare has taken.
+    ///
+    /// Until then a weight is whatever stood on the scale before the shot, a cup or a whole
+    /// mug, and a stop at 44 g would end the shot on its first pass. So nothing goes by weight
+    /// before it: no stop, no step, and the cup does not learn from it. A tare that never
+    /// takes leaves the shot to its other ends, which is the better way for it to go wrong.
+    weight_zeroed: bool,
     /// Stands in for the scale from then on.
     cup: crate::cup::Cup,
     /// Shot volume when the current step began: where a ramp over ml starts.
@@ -248,6 +255,7 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             step_start_time: None,
             parameters,
             without_scale: false,
+            weight_zeroed: false,
             cup: Default::default(),
             step_start_volume: 0.0,
             step_peak: StepPeak::default(),
@@ -311,6 +319,12 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
     }
 
     /// What is in the cup: from the scale, or without one as good as the flow meter can tell.
+    /// Whether a weight means anything yet: the cup's estimate always does, the scale once it
+    /// has read zero in this routine.
+    fn weight_counts(&self) -> bool {
+        self.without_scale || self.weight_zeroed
+    }
+
     fn weight(&self, status: &Status, group: GroupIndex) -> f32 {
         if self.without_scale {
             self.cup.estimate(shot_volume(status, group))
@@ -743,7 +757,10 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             && let Some((group, state)) = status.group_statuses.iter().next()
             && let Some(grams) = state.output_weight
         {
-            self.cup.weigh(grams, shot_volume(status, *group));
+            self.weight_zeroed |= grams.abs() <= crate::shot_state::TARE_SETTLED_WEIGHT_G;
+            if self.weight_zeroed {
+                self.cup.weigh(grams, shot_volume(status, *group));
+            }
         }
 
         self.note_peak(status);
@@ -905,11 +922,12 @@ impl<StateT, ConfigurationT> RoutineExecutionContext<StateT, ConfigurationT> {
             StateCondition::InputVolumeAboveWithoutScale(idx, pv) => {
                 self.without_scale && shot_volume(status, idx) > self.resolve_value(&pv)
             }
+            // Neither counts before the tare has taken; see `weight_zeroed`.
             StateCondition::OutputWeightAbove(idx, pv) => {
-                self.weight(status, idx) > self.resolve_value(&pv)
+                self.weight_counts() && self.weight(status, idx) > self.resolve_value(&pv)
             }
             StateCondition::OutputWeightBelow(idx, pv) => {
-                self.weight(status, idx) < self.resolve_value(&pv)
+                self.weight_counts() && self.weight(status, idx) < self.resolve_value(&pv)
             }
             StateCondition::InputVolumeAboveRelativeToStart(idx, pv) => {
                 let threshold = self.resolve_value(&pv);
@@ -2491,12 +2509,28 @@ mod shot_plan_engine_tests {
     #[test]
     fn with_a_scale_the_volume_beside_a_weight_does_not_count() {
         let mut context = running(&weight_shot(Some(80)));
+        context.step(&status(0.0, Some(0.0)), None);
         context.step(&status(90.0, Some(20.0)), None);
         assert!(!context.finished_executing);
         context.step(&status(95.0, Some(36.5)), None);
         assert!(context.finished_executing);
         // 36.5 g took 95 ml, so 36 g took half a ml less.
         assert_eq!(context.volume_at_final_weight(), Some(94.5));
+    }
+
+    /// A mug on the scale weighs more than the stop until the tare has taken.
+    #[test]
+    fn what_stood_on_the_scale_before_the_tare_does_not_end_the_shot() {
+        let mut context = running(&weight_shot(None));
+        for grams in [312.0, 312.0, 150.0] {
+            context.step(&status(0.0, Some(grams)), None);
+            assert!(!context.finished_executing, "{grams}");
+        }
+        context.step(&status(1.0, Some(0.1)), None);
+        context.step(&status(40.0, Some(35.9)), None);
+        assert!(!context.finished_executing);
+        context.step(&status(41.0, Some(36.2)), None);
+        assert!(context.finished_executing);
     }
 
     #[test]
@@ -2512,6 +2546,7 @@ mod shot_plan_engine_tests {
     fn a_shot_that_loses_its_scale_still_ends_at_its_weight() {
         // Never run before, and no ml beside the weight.
         let mut context = running(&weight_shot(None));
+        context.step(&status(0.0, Some(0.0)), None);
         context.step(&status(60.0, Some(20.0)), None);
         context.without_scale = true;
         // Gone, which reads as zero.

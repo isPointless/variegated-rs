@@ -97,6 +97,10 @@ use crate::ws_types::{EncodedPayload, QueryOutcome};
 /// - `Status.operation`: warnings, the running procedure or question, teaching, hot water, the
 ///   heaters' outputs, the next scheduled start and the connected scale.
 /// - `Configuration.operator`, `temporary_scale` and `scales_released`.
+/// - Added on 2026-12-31, before the Plantlet side read v4: `OperatorSettings.release_idle_scale`
+///   and `scale_idle_minutes` (inside `Configuration.operator`), `ScaleStatus.connecting`, and
+///   `WirelessConnectionStatus.connecting`. The last one sits in `Status.comms_status`, so a
+///   reader of the v4 layout from before that date desynchronises from there.
 ///
 /// And appended variants: `BluetoothDriverKind` from `Felicita` (5) up to and including
 /// `CoffeeScale` (22), `RefusalReason` from `Busy`, `StateCondition` from

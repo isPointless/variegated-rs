@@ -84,6 +84,10 @@ pub struct DisplayState {
     /// two sides is two chances to disagree about its length -- and this one changes under the
     /// user, since toggling `Enabled` rewrites it.
     schedules: Option<variegated_machine_menu::ScheduleRows>,
+    /// Whether the machine is ready, kept here as the button panel keeps it: once hot, it
+    /// stays hot. Both are fed the same statuses, so the screen and the lights agree.
+    readiness: variegated_menu_content::panel::Readiness,
+    readiness_latch: variegated_menu_content::panel::lights::ReadinessLatch,
 }
 
 impl DisplayState {
@@ -101,6 +105,8 @@ impl DisplayState {
             panel_data_points: variegated_controller_types::panel::PanelDataPoints::DEFAULT,
             bluetooth: None,
             schedules: None,
+            readiness: variegated_menu_content::panel::Readiness::Ready,
+            readiness_latch: Default::default(),
         }
     }
 
@@ -239,7 +245,15 @@ impl DisplayState {
 
     /// Take a new status.
     pub fn update_status(&mut self, new_status: Status) {
+        self.readiness = self.readiness_latch.update(&new_status);
         self.status = new_status;
+    }
+
+    /// Whether the machine is ready to pull. See
+    /// `variegated_menu_content::panel::lights::ReadinessLatch`.
+    #[cfg_attr(not(feature = "tft-display"), allow(dead_code))]
+    pub fn readiness(&self) -> variegated_menu_content::panel::Readiness {
+        self.readiness
     }
 
     /// Whether a shot is running.

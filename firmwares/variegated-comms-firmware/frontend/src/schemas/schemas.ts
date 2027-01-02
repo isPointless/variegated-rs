@@ -368,7 +368,8 @@ export const ScaleSelectorSchema = enumType('ScaleSelector', {
 export const ScaleStatusSchema = struct({
   name: string(),
   connected: bool(),
-  saved: bool()
+  saved: bool(),
+  connecting: bool()
 });
 
 export const ScaleTimerCommandSchema = enumType('ScaleTimerCommand', {
@@ -531,7 +532,8 @@ export const WifiCredentialsSchema = struct({
 
 export const WirelessConnectionStatusSchema = struct({
   connected: bool(),
-  rssi: option(i8())
+  rssi: option(i8()),
+  connecting: bool()
 });
 
 export const BluetoothPeripheralAssociationSchema = struct({
@@ -651,7 +653,9 @@ export const OperatorSettingSchema = enumType('OperatorSetting', {
   LightWhenOff: newtypeVariant('LightWhenOff', PanelLightSchema),
   LightWhenHeating: newtypeVariant('LightWhenHeating', PanelLightSchema),
   LightWhenHot: newtypeVariant('LightWhenHot', PanelLightSchema),
-  HotWaterSeconds: newtypeVariant('HotWaterSeconds', u8())
+  HotWaterSeconds: newtypeVariant('HotWaterSeconds', u8()),
+  ReleaseIdleScale: newtypeVariant('ReleaseIdleScale', bool()),
+  ScaleIdleMinutes: newtypeVariant('ScaleIdleMinutes', u8())
 });
 
 export const OperatorSettingsSchema = struct({
@@ -662,7 +666,9 @@ export const OperatorSettingsSchema = struct({
   light_when_off: PanelLightSchema,
   light_when_heating: PanelLightSchema,
   light_when_hot: PanelLightSchema,
-  hot_water_seconds: u8()
+  hot_water_seconds: u8(),
+  release_idle_scale: bool(),
+  scale_idle_minutes: u8()
 });
 
 export const OutputSchema = enumType('Output', {

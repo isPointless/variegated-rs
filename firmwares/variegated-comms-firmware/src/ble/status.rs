@@ -31,10 +31,12 @@ struct SlotStatus {
     /// The peripheral this slot currently serves, if any.
     id: Option<PeripheralId>,
     connected: bool,
+    /// The link is up and the session is being opened: found, not working yet.
+    connecting: bool,
 }
 
 impl SlotStatus {
-    const EMPTY: Self = Self { id: None, connected: false };
+    const EMPTY: Self = Self { id: None, connected: false, connecting: false };
 }
 
 static SLOTS: BlockingMutex<
@@ -65,6 +67,7 @@ pub fn set_slot_peripheral(slot: usize, id: Option<PeripheralId>) {
         // the previous occupant's link was doing.
         if status.id != id {
             status.connected = false;
+            status.connecting = false;
         }
         status.id = id;
     });
@@ -86,6 +89,8 @@ pub fn set_slot_connected(slot: usize, connected: bool) {
         let mut slots = slots.borrow_mut();
         let Some(status) = slots.get_mut(slot) else { return };
         let Some(id) = status.id else { return };
+        // Either way the setting up is over.
+        status.connecting = false;
 
         if status.connected == connected {
             return;
@@ -97,6 +102,16 @@ pub fn set_slot_connected(slot: usize, connected: bool) {
         } else {
             DebugEvent::BlePeripheralDisconnected { id }
         });
+    });
+}
+
+/// Record that a slot's link is up and its session is being opened. Ended by
+/// [`set_slot_connected`], whichever way it goes.
+pub fn set_slot_connecting(slot: usize) {
+    SLOTS.lock(|slots| {
+        if let Some(status) = slots.borrow_mut().get_mut(slot) {
+            status.connecting = !status.connected && status.id.is_some();
+        }
     });
 }
 
@@ -119,7 +134,11 @@ pub fn fill_connection_status(
             let Some(id) = status.id else { continue };
             let _ = map.insert(
                 id,
-                WirelessConnectionStatus { connected: status.connected, rssi: None },
+                WirelessConnectionStatus {
+                    connected: status.connected,
+                    rssi: None,
+                    connecting: status.connecting,
+                },
             );
         }
     });

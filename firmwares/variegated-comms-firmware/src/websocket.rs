@@ -4,7 +4,7 @@ use variegated_comms_api_types::web_origin;
 use alloc::vec::Vec;
 use embassy_net::tcp::{TcpSocket, TcpReader, TcpWriter};
 use embassy_net::Stack;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::channel::{Channel, Sender};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use edge_ws::{FrameHeader, FrameType};
@@ -26,7 +26,22 @@ use crate::channels::{
 // the same three questions. Nothing about it was transport-specific, and a second copy would
 // have been a second place for the reassembly hazard it documents to come back.
 use crate::queries::serve_query;
-use crate::ws_types::{ClientQuery, WsMessage, MAX_CLIENT_FRAME_LEN, MAX_WS_FRAME_LEN};
+use crate::ws_types::{
+    ClientQuery, QueryError, QueryOutcome, WsMessage, MAX_CLIENT_FRAME_LEN, MAX_WS_FRAME_LEN,
+};
+
+/// How many questions a client may have waiting behind the one being answered.
+///
+/// The page asks one at a time in the background (the routine prefetch) and the person can
+/// add one or two of their own (opening a routine, a page of shots). More than this waiting
+/// is a page that has lost track, and is told `Unavailable` straight away.
+const QUERY_QUEUE_LEN: usize = 4;
+
+/// The questions waiting for [`serve_queries`].
+type QueryRequests = Channel<NoopRawMutex, (u32, ClientQuery), QUERY_QUEUE_LEN>;
+/// An answer, waiting for the update loop to send it. One deep, so the worker waits for each
+/// answer to be sent before it starts on the next question.
+type QueryReplies = Channel<NoopRawMutex, (u32, QueryOutcome), 1>;
 
 /// Payloads up to this length are read into the connection's inline buffer and allocate
 /// nothing. Longer ones spill to the heap; see the buffer note in
@@ -273,6 +288,25 @@ async fn handle_websocket_connection(
     // Track last status send time for throttling (5 per second)
     let mut last_status_send = Instant::now() - Duration::from_millis(200);
 
+    // **Questions are answered beside the loop below, not inside it.**
+    //
+    // A query waits on the application processor -- up to 5 s for a routine or a page of
+    // shots, 10 s for a routine save -- and it used to be awaited where frames are handled.
+    // For that whole time this connection sent no status and read no frames, so the page's
+    // live numbers froze and every button on it waited, and the routine prefetch did that
+    // once per routine on every page load. Now a query is handed to this worker and the loop
+    // goes straight back to work; the answer comes out through the update loop's `select`
+    // like a status does.
+    //
+    // Still one question at a time, in the order asked: `serve_query` never sees two from
+    // this connection at once, which is what it saw before.
+    let query_requests: QueryRequests = Channel::new();
+    let query_replies: QueryReplies = Channel::new();
+    let query_busy = core::cell::Cell::new(false);
+    let mut query_worker =
+        core::pin::pin!(serve_queries(&query_requests, &query_replies, &query_busy, checkin));
+
+    let main = async {
     // Main WebSocket loop
     loop {
         use embassy_futures::join::join;
@@ -329,17 +363,23 @@ async fn handle_websocket_connection(
                     // subscriber does not advance its position until it takes a message, and
                     // `Signal::wait` does not consume on cancel -- so rebuilding them each
                     // pass loses nothing.
+                    //
+                    // The answer to a query is one more arm, and as cancel-safe as the rest: a
+                    // channel's `receive` takes nothing until it completes.
                     let Ok(selected) = with_timeout(
                         variegated_checkin::HEARTBEAT,
                         select(
                             frame_done.wait(),
                             select(
-                                status_subscriber.next_message_pure(),
+                                query_replies.receive(),
                                 select(
-                                    config_subscriber.next_message_pure(),
+                                    status_subscriber.next_message_pure(),
                                     select(
-                                        routine_subscriber.next_message_pure(),
-                                        shot_log_event_subscriber.next_message_pure(),
+                                        config_subscriber.next_message_pure(),
+                                        select(
+                                            routine_subscriber.next_message_pure(),
+                                            shot_log_event_subscriber.next_message_pure(),
+                                        ),
                                     ),
                                 ),
                             ),
@@ -356,7 +396,14 @@ async fn handle_websocket_connection(
                             log_debug!("Update handler: frame_done received, exiting");
                             break;
                         }
-                        Either::Second(Either::First(status)) => {
+                        // Encoded and sent in separate statements, like every other reply here: a
+                        // `QueryOk::RoutineDefinition` owns a couple of kilobytes and is dropped
+                        // at the end of this arm, before the write.
+                        Either::Second(Either::First((id, outcome))) => Some(encode_ws_message(
+                            &mut encode_buf,
+                            &WsMessage::QueryReply { id, outcome },
+                        )),
+                        Either::Second(Either::Second(Either::First(status))) => {
                             // Throttle status updates to 5 per second
                             let now = Instant::now();
                             if now.duration_since(last_status_send) >= Duration::from_millis(200) {
@@ -369,7 +416,7 @@ async fn handle_websocket_connection(
                                 None
                             }
                         }
-                        Either::Second(Either::Second(Either::First(config))) => {
+                        Either::Second(Either::Second(Either::Second(Either::First(config)))) => {
                             // Send configuration update to client
                             log_info!("Sending ConfigurationUpdate to client");
                             Some(encode_ws_message(
@@ -377,7 +424,7 @@ async fn handle_websocket_connection(
                                 &WsMessage::ConfigurationUpdate(config),
                             ))
                         }
-                        Either::Second(Either::Second(Either::Second(Either::First(summaries)))) => {
+                        Either::Second(Either::Second(Either::Second(Either::Second(Either::First(summaries))))) => {
                             log_info!("Sending RoutinesUpdate to client");
                             Some(encode_ws_message(
                                 &mut encode_buf,
@@ -386,7 +433,7 @@ async fn handle_websocket_connection(
                                 )),
                             ))
                         }
-                        Either::Second(Either::Second(Either::Second(Either::Second(event)))) => {
+                        Either::Second(Either::Second(Either::Second(Either::Second(Either::Second(event))))) => {
                             log_info!("Sending ShotLogEvent to client");
                             Some(encode_ws_message(
                                 &mut encode_buf,
@@ -454,7 +501,7 @@ async fn handle_websocket_connection(
                                 &mut header_buf,
                                 &mut encode_buf,
                                 &command_sender,
-                                checkin,
+                                &query_requests,
                             ).await?;
                         }
                     }
@@ -486,6 +533,45 @@ async fn handle_websocket_connection(
                 return Err(e);
             }
         }
+    }
+    };
+
+    let result: Result<(), &'static str> = {
+        use embassy_futures::select::{select, Either};
+        match select(&mut query_worker, main).await {
+            Either::First(_) => Err("The query worker stopped"),
+            Either::Second(result) => result,
+        }
+    };
+
+    // A question still being answered is finished, not dropped, though nobody is left to
+    // hear the answer: a routine save holds `ROUTINE_LOCK` across several chunks, and
+    // dropping it halfway would let go of the lock with the far side mid-sequence. See
+    // `crate::queries::await_query`. Questions still waiting are dropped; none had started.
+    while query_busy.get() {
+        use embassy_futures::select::select;
+        let _ = select(&mut query_worker, query_replies.receive()).await;
+    }
+
+    result
+}
+
+/// Answer this connection's questions, one at a time, for as long as it is open.
+///
+/// `busy` is set from taking a question until its answer exists, which is the span that must
+/// not be dropped halfway -- see the end of `handle_websocket_connection`.
+async fn serve_queries(
+    requests: &QueryRequests,
+    replies: &QueryReplies,
+    busy: &core::cell::Cell<bool>,
+    checkin: &variegated_checkin::CheckinHandle,
+) {
+    loop {
+        let (id, query) = requests.receive().await;
+        busy.set(true);
+        let outcome = serve_query(query, checkin).await;
+        busy.set(false);
+        replies.send((id, outcome)).await;
     }
 }
 
@@ -775,7 +861,7 @@ async fn handle_client_request_tx(
     header_buf: &mut [u8],
     encode_buf: &mut [u8],
     command_sender: &Sender<'static, CriticalSectionRawMutex, MachineCommand, MACHINE_COMMAND_CAPACITY>,
-    checkin: &variegated_checkin::CheckinHandle,
+    query_requests: &QueryRequests,
 ) -> Result<(), &'static str> {
     match request {
         ClientRequest::MachineDefinition => {
@@ -894,27 +980,17 @@ async fn handle_client_request_tx(
                 .await?;
             }
         }
-        // The one arm that blocks. `serve_query` awaits the application processor for up to
-        // ten seconds, during which the update loop in the other half of the `join` is not
-        // running, because this is awaited outside it.
-        //
-        // `crate::queries::await_query` covers half of that: it keeps this connection's
-        // check-in row ticking, so a healthy ten-second save does not take the row amber and
-        // then red on the one table an operator consults to find out what is wedged.
-        //
-        // It does **not** cover the other half: status pushes to this client are paused for
-        // the duration, and a routine prefetch walks every routine, so the pause is real.
-        // That was a deliberate choice against restructuring this connection loop. If it ever
-        // needs fixing, the fix is a pending-query arm in the update loop's `select` here --
-        // not a change in `queries`, which has no loop to add one to.
+        // Handed to `serve_queries` rather than answered here, so this connection keeps
+        // pushing status and reading frames while the application processor works on it.
+        // The answer goes out from the update loop. Only a full queue is answered here.
         ClientRequest::Query(id, query) => {
-            let outcome = serve_query(query, checkin).await;
-            // Encoded and sent in separate statements, like every other reply here: a
-            // `QueryOk::RoutineDefinition` owns a couple of kilobytes and must not be alive
-            // across the write.
-            let encoded = encode_ws_message(encode_buf, &WsMessage::QueryReply { id, outcome })?;
-            send_frame_tx(writer, header_buf, FrameType::Binary(false), &encode_buf[..encoded])
-                .await?;
+            if query_requests.try_send((id, query)).is_err() {
+                log_warn!("Query queue full, refusing a query");
+                let outcome = QueryOutcome::Failed(QueryError::Unavailable);
+                let encoded = encode_ws_message(encode_buf, &WsMessage::QueryReply { id, outcome })?;
+                send_frame_tx(writer, header_buf, FrameType::Binary(false), &encode_buf[..encoded])
+                    .await?;
+            }
         }
     }
     Ok(())

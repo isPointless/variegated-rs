@@ -10,7 +10,8 @@
 //! colour.
 
 use variegated_controller_types::{
-    BoilerControlMode, DualBoilerSingleGroupControllerBoilers, OperatorSettings, PanelLight, Status,
+    BoilerControlMode, DualBoilerSingleGroupControllerBoilers, MachineMode, OperatorSettings,
+    PanelLight, Status,
 };
 
 /// Buttons on the panel. Index *n* is button *n + 1*.
@@ -39,8 +40,10 @@ pub enum Readiness {
 ///
 /// **Every boiler on temperature control, not just the brew one**: a steam boiler still
 /// climbing means no steam, and a panel that said READY would be answering a narrower
-/// question than the word does. One function, so the GS3's screen and its button lights --
-/// which both ask -- cannot give two answers.
+/// question than the word does.
+///
+/// This is the moment's answer. The screens and the button lights ask [`ReadinessLatch`],
+/// which builds on it so that a hot machine stays hot.
 pub fn readiness(status: &Status) -> Readiness {
     /// How far below its setpoint a boiler is still heating rather than ready.
     ///
@@ -66,6 +69,68 @@ pub fn readiness(status: &Status) -> Readiness {
     } else {
         Readiness::Ready
     }
+}
+
+/// How far below its setpoint the brew boiler has to fall before a hot machine is heating again.
+const COOLED_DOWN_BAND_C: f32 = 10.0;
+
+/// Whether the machine is ready, remembered: **once hot, it stays hot.**
+///
+/// [`readiness`] alone answers "is every boiler within 2 °C of its setpoint right now", and a
+/// steam boiler gives up more than that every time the wand is opened. A machine that was
+/// warmed up an hour ago is not warming up again because somebody steamed milk, so the
+/// lights and the screen stay on "hot" through it.
+///
+/// It goes back to "heating" in two cases only:
+/// - the machine is switched off (or goes to standby), and
+/// - the brew boiler is more than 10 °C under its setpoint, which is what a boiler does
+///   when its heater has been stopped, for instance by an empty tank.
+///
+/// Becoming hot asks more than [`readiness`] does: every boiler on temperature control
+/// must have a reading. A boiler without one is not heating as far as [`readiness`] can
+/// tell, and remembering "hot" from that would keep a machine whose probe answered late
+/// on "hot" from cold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadinessLatch {
+    hot: bool,
+}
+
+impl ReadinessLatch {
+    /// Take a new status, and say whether the machine is ready.
+    pub fn update(&mut self, status: &Status) -> Readiness {
+        if status.mode != MachineMode::On {
+            self.hot = false;
+            return readiness(status);
+        }
+        if self.hot && brew_boiler_cooled_down(status) {
+            self.hot = false;
+        }
+        if !self.hot {
+            self.hot = readiness(status) == Readiness::Ready && every_controlled_boiler_reads(status);
+        }
+        if self.hot { Readiness::Ready } else { readiness(status) }
+    }
+}
+
+/// The brew boiler is on temperature control and more than [`COOLED_DOWN_BAND_C`] under it.
+fn brew_boiler_cooled_down(status: &Status) -> bool {
+    status
+        .get_boiler_status(DualBoilerSingleGroupControllerBoilers::BrewBoiler.as_index())
+        .filter(|boiler| matches!(boiler.control_state.mode, BoilerControlMode::Temperature))
+        .and_then(|boiler| {
+            let target = boiler.control_state.values.target_temperature;
+            boiler.temperature.map(|temperature| temperature < target - COOLED_DOWN_BAND_C)
+        })
+        .unwrap_or(false)
+}
+
+/// Every boiler on temperature control has a temperature.
+fn every_controlled_boiler_reads(status: &Status) -> bool {
+    status
+        .boiler_statuses
+        .values()
+        .filter(|boiler| matches!(boiler.control_state.mode, BoilerControlMode::Temperature))
+        .all(|boiler| boiler.temperature.is_some())
 }
 
 /// Whether the machine is running.
@@ -239,6 +304,8 @@ mod tests {
         light_when_heating: PanelLight::Off,
         light_when_hot: PanelLight::Off,
         hot_water_seconds: 12,
+        release_idle_scale: true,
+        scale_idle_minutes: 3,
     };
 
     #[test]
@@ -262,6 +329,60 @@ mod tests {
             assert_eq!(light.effect, expected, "button {button}");
         }
         assert_eq!(lights[2].tone, Tone::Stop);
+    }
+
+    /// A machine that is on, with both boilers on temperature control at these readings.
+    fn machine(brew: Option<f32>, steam: Option<f32>) -> Status {
+        use variegated_controller_types::{BoilerControlState, BoilerStatus};
+        let mut status = Status { mode: MachineMode::On, ..Status::default() };
+        for (index, temperature, target) in [(0, brew, 93.0), (1, steam, 120.0)] {
+            let mut control_state = BoilerControlState::default();
+            control_state.mode = BoilerControlMode::Temperature;
+            control_state.values.target_temperature = target;
+            let _ = status
+                .boiler_statuses
+                .insert(index, BoilerStatus { temperature, control_state, ..BoilerStatus::default() });
+        }
+        status
+    }
+
+    const HEATING: Readiness = Readiness::Heating { eta_seconds: None };
+
+    #[test]
+    fn once_hot_a_machine_stays_hot_while_steaming() {
+        let mut latch = ReadinessLatch::default();
+        assert_eq!(latch.update(&machine(Some(60.0), Some(80.0))), HEATING);
+        assert_eq!(latch.update(&machine(Some(92.5), Some(119.0))), Readiness::Ready);
+        // Steaming pulls the steam boiler well down, and a shot the brew boiler a little.
+        assert_eq!(latch.update(&machine(Some(90.0), Some(105.0))), Readiness::Ready);
+        assert_eq!(latch.update(&machine(Some(84.0), Some(100.0))), Readiness::Ready);
+    }
+
+    #[test]
+    fn a_brew_boiler_ten_degrees_under_is_heating_again() {
+        let mut latch = ReadinessLatch::default();
+        assert_eq!(latch.update(&machine(Some(93.0), Some(120.0))), Readiness::Ready);
+        assert_eq!(latch.update(&machine(Some(82.9), Some(120.0))), HEATING);
+        // And it needs the 2 °C band again to be hot, not just less than 10 under.
+        assert_eq!(latch.update(&machine(Some(88.0), Some(120.0))), HEATING);
+        assert_eq!(latch.update(&machine(Some(91.5), Some(120.0))), Readiness::Ready);
+    }
+
+    #[test]
+    fn switching_off_forgets_that_it_was_hot() {
+        let mut latch = ReadinessLatch::default();
+        assert_eq!(latch.update(&machine(Some(93.0), Some(120.0))), Readiness::Ready);
+        let off = Status { mode: MachineMode::Off, ..machine(Some(93.0), Some(120.0)) };
+        latch.update(&off);
+        assert_eq!(latch.update(&machine(Some(89.0), Some(110.0))), HEATING);
+    }
+
+    #[test]
+    fn a_boiler_without_a_reading_does_not_make_it_hot() {
+        let mut latch = ReadinessLatch::default();
+        assert_eq!(latch.update(&machine(None, Some(120.0))), Readiness::Ready);
+        // Shown as ready, as before, but not remembered: the reading that arrives decides.
+        assert_eq!(latch.update(&machine(Some(40.0), Some(120.0))), HEATING);
     }
 
     #[test]

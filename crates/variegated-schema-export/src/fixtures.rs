@@ -247,7 +247,7 @@ fn status_maximal() -> Status {
     let mut peripheral_connection_status = FnvIndexMap::new();
     for i in 0..2u16 {
         peripheral_connection_status
-            .insert(0xF000 + i, WirelessConnectionStatus { connected: true, rssi: Some(-70) })
+            .insert(0xF000 + i, WirelessConnectionStatus { connected: true, rssi: Some(-70), connecting: false })
             .expect("fits");
     }
 
@@ -417,6 +417,7 @@ fn operation() -> OperationStatus {
             name: "LUNAR-A1B2C3".try_into().expect("fits"),
             connected: false,
             saved: true,
+            connecting: true,
         }),
         shot_on_volume: true,
         shot_cut_short: true,
@@ -599,10 +600,10 @@ fn machine_commands() -> Vec<MachineCommand> {
 
     let mut comms_peripherals = FnvIndexMap::new();
     comms_peripherals
-        .insert(0xF001u16, WirelessConnectionStatus { connected: false, rssi: None })
+        .insert(0xF001u16, WirelessConnectionStatus { connected: false, rssi: None, connecting: false })
         .expect("fits");
     comms_peripherals
-        .insert(0xF002u16, WirelessConnectionStatus { connected: true, rssi: Some(-61) })
+        .insert(0xF002u16, WirelessConnectionStatus { connected: true, rssi: Some(-61), connecting: false })
         .expect("fits");
 
     vec![

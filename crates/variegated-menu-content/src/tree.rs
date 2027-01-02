@@ -393,6 +393,10 @@ pub enum MenuItemKind {
     FirstStart,
     /// Toggles whether both heaters are kept off, whatever else is set.
     DisableHeat,
+    /// Toggles letting go of a scale that nobody uses, so it can switch itself off.
+    ScaleSleep,
+    /// Steps through how long the scale and the machine have to be still for that.
+    ScaleIdle,
     /// Leaves the current menu; at the root that closes it.
     Exit,
 }
@@ -460,6 +464,8 @@ impl MenuItemKind {
                 | Self::OpenSaveScale
                 | Self::FirstStart
                 | Self::DisableHeat
+                | Self::ScaleSleep
+                | Self::ScaleIdle
         )
     }
 }
@@ -584,8 +590,22 @@ const ADVANCED_ITEMS: &[MenuItem] = &[
     MenuItem { label: "LEDs hot", kind: MenuItemKind::LightsHot },
     MenuItem { label: "One heater", kind: MenuItemKind::OneHeater },
     MenuItem { label: "Boiler guard", kind: MenuItemKind::BoilerGuard },
+    MenuItem { label: "Scale sleep", kind: MenuItemKind::ScaleSleep },
+    MenuItem { label: "Scale idle", kind: MenuItemKind::ScaleIdle },
     MenuItem { label: "Reset", kind: MenuItemKind::OpenReset },
 ];
+
+/// The waits the "Scale idle" row steps through, in minutes, with how each is shown.
+const SCALE_IDLE_STEPS: [(u8, &str); 6] = [(1, "1m"), (3, "3m"), (5, "5m"), (10, "10m"), (15, "15m"), (30, "30m")];
+
+/// The step after `minutes`, round to the first. A wait set elsewhere goes to the next one up.
+fn next_scale_idle(minutes: u8) -> u8 {
+    SCALE_IDLE_STEPS
+        .iter()
+        .map(|(step, _)| *step)
+        .find(|step| *step > minutes)
+        .unwrap_or(SCALE_IDLE_STEPS[0].0)
+}
 
 /// What the machine does when the supply tank runs dry.
 ///
@@ -1547,6 +1567,14 @@ fn operator_value(kind: MenuItemKind, config: &MenuConfig) -> Option<MenuValue> 
         MenuItemKind::BoilerGuard => settings.map(|s| on_off(s.boiler_guard)),
         MenuItemKind::TeaFill => settings.map(|s| on_off(s.fill_while_dispensing)),
         MenuItemKind::DisableHeat => settings.map(|s| on_off(s.heat_disabled)),
+        MenuItemKind::ScaleSleep => settings.map(|s| on_off(s.release_idle_scale)),
+        MenuItemKind::ScaleIdle => settings.map(|s| {
+            match SCALE_IDLE_STEPS.iter().find(|(step, _)| *step == s.scale_idle_minutes) {
+                Some((_, shown)) => MenuValue::Text(shown),
+                // Set on the web page to a wait the row has no step for.
+                None => MenuValue::Number { value: s.scale_idle_minutes as f32, unit: None },
+            }
+        }),
         MenuItemKind::HeatNoTank => settings.map(|s| {
             MenuValue::Text(match s.heat_without_tank {
                 HeatWithoutTank::Off => "Off",
@@ -1583,6 +1611,10 @@ fn operator_command(kind: MenuItemKind, config: &MenuConfig) -> Option<MachineCo
             OperatorSetting::FillWhileDispensing(!settings.fill_while_dispensing)
         }
         MenuItemKind::DisableHeat => OperatorSetting::HeatDisabled(!settings.heat_disabled),
+        MenuItemKind::ScaleSleep => OperatorSetting::ReleaseIdleScale(!settings.release_idle_scale),
+        MenuItemKind::ScaleIdle => {
+            OperatorSetting::ScaleIdleMinutes(next_scale_idle(settings.scale_idle_minutes))
+        }
         MenuItemKind::HeatNoTank => {
             OperatorSetting::HeatWithoutTank(match settings.heat_without_tank {
                 HeatWithoutTank::Off => HeatWithoutTank::Hot,
@@ -1762,7 +1794,9 @@ pub fn value(row: &MenuRow, ctx: &MenuContext) -> Option<MenuValue> {
             | MenuItemKind::TeaPump
             | MenuItemKind::TeaFill
             | MenuItemKind::HeatNoTank
-            | MenuItemKind::DisableHeat => {
+            | MenuItemKind::DisableHeat
+            | MenuItemKind::ScaleSleep
+            | MenuItemKind::ScaleIdle => {
                 Some(operator_value(item.kind, &ctx.config).unwrap_or(MenuValue::Text(UNAVAILABLE)))
             }
             // `n/a` unless the machine is Off, because opening the screen is refused then --
@@ -2252,7 +2286,9 @@ pub fn activate(row: &MenuRow, ctx: &MenuContext) -> MenuActivation {
             | MenuItemKind::BoilerGuard
             | MenuItemKind::TeaFill
             | MenuItemKind::HeatNoTank
-            | MenuItemKind::DisableHeat => operator_command(item.kind, &ctx.config)
+            | MenuItemKind::DisableHeat
+            | MenuItemKind::ScaleSleep
+            | MenuItemKind::ScaleIdle => operator_command(item.kind, &ctx.config)
                 .map_or(MenuActivation::Refuse, MenuActivation::Command),
             MenuItemKind::TeaPump => match ctx.config.tea_pump {
                 Some(percent) => MenuActivation::Edit {

@@ -467,6 +467,9 @@ pub async fn run_scale_slot<P: ScaleProtocol>(
         }
 
         log_info!("{} scale connected, creating GATT client...", protocol.name());
+        // Found, and until the session opens, being connected to: what the machine shows
+        // as "connecting".
+        status::set_slot_connecting(slot);
 
         let made_progress = match protocol.connect(&handle, stack, address).await {
             Some((_conn, gatt)) => {

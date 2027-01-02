@@ -11,6 +11,7 @@
 //! | [`startup`] | what is asked after a power cut |
 //! | [`procedure`] | emptying, backflush and first start, step by step |
 //! | [`auto_scale`] | which scale to connect to when none was saved |
+//! | [`scale_release`] | when to let go of a scale nobody is using |
 //! | [`clock`] | the time set by hand, and the next planned start |
 //! | [`volume`] | how much water went in, finer than the flow meter counts |
 //! | [`operator`] | all of it together, once per pass |
@@ -20,6 +21,7 @@ pub mod clock;
 pub mod heating;
 pub mod operator;
 pub mod procedure;
+pub mod scale_release;
 pub mod startup;
 pub mod volume;
 pub mod water;

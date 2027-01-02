@@ -130,6 +130,8 @@ impl defmt::Format for CommsStatus {
 pub struct WirelessConnectionStatus {
     pub connected: bool,
     pub rssi: Option<i8>,
+    /// Found and being set up: the link is up, but it is not `connected` yet.
+    pub connecting: bool,
 }
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

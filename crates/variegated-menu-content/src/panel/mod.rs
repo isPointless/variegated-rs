@@ -166,6 +166,9 @@ pub struct PanelHost {
     /// capability and only the map can say which peripheral has it; sixteen small entries.
     peripheral_status: PeripheralStatus,
     readiness: Readiness,
+    /// What `readiness` is taken from: once hot, the machine stays hot. See
+    /// [`lights::ReadinessLatch`].
+    readiness_latch: lights::ReadinessLatch,
     /// What this machine declares. `None` until the firmware latches it -- see
     /// [`Self::wants_definition`]. It never changes after boot.
     machine_definition: Option<&'static MachineDefinition>,
@@ -243,6 +246,7 @@ impl PanelHost {
             pending_dose: None,
             peripheral_status: PeripheralStatus::default(),
             readiness: Readiness::Ready,
+            readiness_latch: lights::ReadinessLatch::default(),
             machine_definition: None,
             menu: MenuMachine::closed(),
             menu_context: MenuContext::default(),
@@ -307,7 +311,7 @@ impl PanelHost {
         }
 
         self.peripheral_status = status.peripheral_status.clone();
-        self.readiness = lights::readiness(status);
+        self.readiness = self.readiness_latch.update(status);
 
         // Read `improv` before the context is rebuilt, and let it retire an outstanding request:
         // a change in either direction is the confirmation that was being waited for.

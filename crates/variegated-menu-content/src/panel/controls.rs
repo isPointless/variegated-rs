@@ -572,11 +572,16 @@ impl PanelHost {
             },
             Front::NoScale { slot } => {
                 self.leave_front();
-                // The same button again means yes; any other one means never mind.
-                if button == Some(slot as usize) {
-                    operate(Operation::RunWithoutScale(RoutineIndex::Function(slot as u32)))
-                } else {
-                    vec![]
+                // The same button again means yes; any other one means never mind. A scale
+                // that connected while this was asked is used: the shot runs as it always does.
+                match button {
+                    Some(button) if button == slot as usize && self.controls.scale_connected => {
+                        self.handle_press(layout, buttons, now_ms)
+                    }
+                    Some(button) if button == slot as usize => {
+                        operate(Operation::RunWithoutScale(RoutineIndex::Function(slot as u32)))
+                    }
+                    _ => vec![],
                 }
             }
             Front::Plan { .. } | Front::Timezone { .. } | Front::Clock(_) => {

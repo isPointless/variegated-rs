@@ -2014,7 +2014,7 @@ mod tests {
         let mut peripheral_connection_status = heapless::index_map::FnvIndexMap::new();
         for i in 0..8u16 {
             peripheral_connection_status
-                .insert(0xF000 + i, WirelessConnectionStatus { connected: true, rssi: Some(-70) })
+                .insert(0xF000 + i, WirelessConnectionStatus { connected: true, rssi: Some(-70), connecting: false })
                 .unwrap();
         }
         status.comms_status = Some(CommsStatus {

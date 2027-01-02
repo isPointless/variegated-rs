@@ -285,6 +285,11 @@ impl Operator {
     }
 
     /// Any button.
+    /// When the machine was last used: a button, a shot, hot water, steam or a procedure.
+    pub fn last_use(&self) -> u64 {
+        self.last_use
+    }
+
     pub fn button_pressed(&mut self, now: u64) {
         self.last_use = now;
         self.alarm = None;

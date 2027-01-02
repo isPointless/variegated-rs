@@ -798,6 +798,7 @@ const ConfigurationPanelComponent = ({ configuration }: ConfigurationPanelProps)
             editor = (
               <PidParametersEditor
                 title="Flow rate PID parameters"
+                pump={{ quantity: 'flow' }}
                 parameters={entityConfig.flow_rate_pid_parameters}
                 // A group's loops drive the pump, whose output is its duty cycle.
                 errorUnit="mL/s"
@@ -811,6 +812,7 @@ const ConfigurationPanelComponent = ({ configuration }: ConfigurationPanelProps)
             editor = (
               <PidParametersEditor
                 title="Output flow rate PID parameters"
+                pump={{ quantity: 'flow' }}
                 parameters={entityConfig.output_flow_rate_pid_parameters}
                 errorUnit="mL/s"
                 outputUnit="%"
@@ -823,6 +825,7 @@ const ConfigurationPanelComponent = ({ configuration }: ConfigurationPanelProps)
             editor = (
               <PidParametersEditor
                 title="Pressure PID parameters"
+                pump={{ quantity: 'pressure' }}
                 parameters={entityConfig.pressure_pid_parameters}
                 errorUnit="bar"
                 outputUnit="%"
