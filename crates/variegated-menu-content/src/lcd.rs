@@ -276,12 +276,12 @@ impl Lcd<'_> {
 
     /// ```text
     /// 27s   62%  •9.0b
-    ///  F2.1  36g  38ml
+    /// F2.1  36.4g 38ml
     /// ```
     fn free_brew(&self, group: &GroupStatus, changeable: bool) -> LcdRows {
         let mode = group.control_state.mode;
         let mut pressure = self.brew_pressure();
-        let mut flow = format!("F{:.1}", flow_of(group));
+        let mut flow = flow_text(flow_of(group));
         let mut speed = format!("{}%", percent_of(group));
 
         // While somebody turns a value up or down they want to see what they ask for; the
@@ -292,7 +292,7 @@ impl Lcd<'_> {
             let target = &group.control_state.values;
             match mode {
                 GroupBrewControlMode::Pressure => pressure = format!("{:.1}b", target.pressure),
-                GroupBrewControlMode::GroupFlowRate => flow = format!("F{:.1}", target.flow_rate),
+                GroupBrewControlMode::GroupFlowRate => flow = flow_text(target.flow_rate),
                 GroupBrewControlMode::FixedDutyCycle => speed = format!("{}%", target.duty_cycle.value()),
                 _ => {}
             }
@@ -309,7 +309,6 @@ impl Lcd<'_> {
             }
         }
 
-        let flow_column = if flow.starts_with(CHANGING) { 0 } else { 1 };
         // Tenths of a gram take the column the gap after them used to have. Not with three
         // digits of ml, which leave no room for them.
         let volume = millilitres(brewed_volume(group));
@@ -318,11 +317,13 @@ impl Lcd<'_> {
         } else {
             grams(group.output_weight)
         };
-        let weight_end = if weight.len() > 4 { 11 } else { 10 };
+        // Tenths end one column further right, the same column under 10 g as above it.
+        let weight_end = if weight.contains('.') { 11 } else { 10 };
         LcdRows::text(&format!("{}s", brewed_ms / 1000), "")
             .ending(0, 9, &speed)
             .right(0, &pressure)
-            .with(1, flow_column, &flow)
+            // From the first column, the dot in front when the buttons change it.
+            .with(1, 0, &flow)
             .ending(1, weight_end, &weight)
             .right(1, &volume)
     }
@@ -368,7 +369,7 @@ impl Lcd<'_> {
             millilitres(volume)
         };
         LcdRows::text(&first, &time)
-            .with(0, 6, &format!("F{:.1}", flow_of(group)))
+            .with(0, 6, &flow_text(flow_of(group)))
             .right(0, &self.brew_pressure())
             .right(1, &progress)
     }
@@ -754,6 +755,12 @@ fn brew_time_ms(group: &GroupStatus) -> u64 {
 
 fn brewed_volume(group: &GroupStatus) -> Option<f32> {
     group.current_brew.as_ref().and_then(|brew| brew.brew_input_volume)
+}
+
+/// Flow with an F: tenths under 10 ml/s, whole numbers from there, so it is never more than four
+/// characters and never runs into what stands next to it.
+fn flow_text(value: f32) -> String {
+    if value < 9.95 { format!("F{value:.1}") } else { format!("F{value:.0}") }
 }
 
 fn flow_of(group: &GroupStatus) -> f32 {

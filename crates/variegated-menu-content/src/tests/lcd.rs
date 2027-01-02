@@ -139,24 +139,32 @@ fn at_rest() {
 #[test]
 fn free_brewing_marks_the_value_the_buttons_change() {
     use GroupBrewControlMode::{FixedDutyCycle, GroupFlowRate, Pressure};
-    shows(later(&brewing(Pressure, 27, Some(36.4), 38.2)), "27s   62%  •9.0b", " F2.1 36.4g 38ml");
+    shows(later(&brewing(Pressure, 27, Some(36.4), 38.2)), "27s   62%  •9.0b", "F2.1  36.4g 38ml");
     shows(later(&brewing(GroupFlowRate, 27, Some(36.4), 38.2)), "27s   62%   9.0b", "•F2.1 36.4g 38ml");
 
     let mut widest = brewing(FixedDutyCycle, 120, Some(138.0), 138.0);
     let group = widest.group_statuses.get_mut(&0).unwrap();
     group.pump_output = PumpOutput::FixedDutyCycle(HexadecimalDutyCycle::from(DutyCycle::new(100)));
     widest.boiler_statuses.get_mut(&0).unwrap().pressure = Some(10.5);
-    shows(later(&widest), "120s•100%  10.5b", " F2.1 138g 138ml");
+    shows(later(&widest), "120s•100%  10.5b", "F2.1  138g 138ml");
     // Blank without a scale.
-    shows(later(&brewing(Pressure, 27, None, 38.2)), "27s   62%  •9.0b", " F2.1       38ml");
+    shows(later(&brewing(Pressure, 27, None, 38.2)), "27s   62%  •9.0b", "F2.1        38ml");
+
+    // A fast flow, as while the group fills: whole ml/s, and the grams keep their place.
+    let mut fast = brewing(Pressure, 3, Some(0.4), 30.0);
+    fast.group_statuses.get_mut(&0).unwrap().fused_input_flow_rate = Some(12.3);
+    shows(later(&fast), "3s    62%  •9.0b", "F12    0.4g 30ml");
+    let mut fast = brewing(GroupFlowRate, 3, Some(0.4), 30.0);
+    fast.group_statuses.get_mut(&0).unwrap().fused_input_flow_rate = Some(12.3);
+    shows(later(&fast), "3s    62%   9.0b", "•F12   0.4g 30ml");
 }
 
 #[test]
 fn a_press_shows_what_was_asked_for_and_then_what_is() {
     let status = brewing(GroupBrewControlMode::Pressure, 27, None, 38.0);
     let panel = PanelSnapshot { last_press_ms: 30_000, ..Default::default() };
-    shows(frame(&status, &panel, ShotOutline::default(), 31_000), "27s   62%  •6.5b", " F2.1       38ml");
-    shows(frame(&status, &panel, ShotOutline::default(), 32_500), "27s   62%  •9.0b", " F2.1       38ml");
+    shows(frame(&status, &panel, ShotOutline::default(), 31_000), "27s   62%  •6.5b", "F2.1        38ml");
+    shows(frame(&status, &panel, ShotOutline::default(), 32_500), "27s   62%  •9.0b", "F2.1        38ml");
 }
 
 #[test]
@@ -235,7 +243,7 @@ fn teaching() {
     );
     let mut status = stored_shot(GroupBrewControlMode::Pressure, Some(20.0));
     status.operation.teaching = Some(TeachTarget::Button(1));
-    shows(plain(&status), "27s   62%   9.0b", " F2.1 20.0g 38ml");
+    shows(plain(&status), "27s   62%   9.0b", "F2.1  20.0g 38ml");
 
     let taught = PanelSnapshot { message: Some(Message::Taught), ..Default::default() };
     let mut status = machine();
